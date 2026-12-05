@@ -1,6 +1,6 @@
 # ADR 0004: PTY spike and IPC surface
 
-Status: Accepted for Phase 00 (pending human review) · Date: 2026-12-05
+Status: Accepted for Phase 00; partly superseded by ADR 0005 (demo command, kill(1), JSON byte arrays, no backpressure) · Date: 2026-12-05
 
 ## Decision
 - portable-pty 0.9 (ConPTY on Windows). Core `PtySession` takes an argv array plus a cwd and validates rows/cols (1–1000). Output is read on a dedicated thread in 4 KiB chunks with sequence numbers.

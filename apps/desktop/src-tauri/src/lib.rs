@@ -1,13 +1,12 @@
-//! Thin Tauri layer: typed commands over orkivo-core. No generic shell or filesystem IPC.
-use orkivo_core::provider::{self, ProviderStatus};
-#[cfg(unix)]
-use orkivo_core::pty;
-use orkivo_core::pty::PtySession;
-use orkivo_core::storage::{NewWorkspace, Store, Workspace};
+//! Thin Tauri layer: typed commands over orkivo-core. No generic shell, argv or filesystem IPC:
+//! sessions launch only a confirmed provider executable in a stored workspace folder.
+use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
+use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
+use orkivo_core::storage::{ConnectionProfile, NewWorkspace, SessionRecord, Store, Workspace};
 use serde::Serialize;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use tauri::ipc::Channel;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::ipc::{Channel, InvokeResponseBody, Response};
 use tauri::{Manager, State};
 
 #[derive(Debug, Serialize)]
@@ -25,36 +24,57 @@ impl From<orkivo_core::Error> for IpcError {
     }
 }
 
-fn invalid(message: &str) -> IpcError {
-    IpcError {
-        code: "INVALID_INPUT",
-        message: message.into(),
-    }
-}
-
 type R<T> = Result<T, IpcError>;
-type Sessions = Arc<Mutex<HashMap<String, PtySession>>>;
+type Sup = Arc<Supervisor>;
 
-// The PTY demo is Unix-only in Phase 00; on Windows these are unused.
-#[cfg_attr(not(unix), allow(dead_code))]
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-enum SessionEvent {
-    Output { seq: u64, data: Vec<u8> },
-    Exit { code: Option<u32> },
+/// Output is sent as a raw frame `[seq: u64 LE][bytes]` (ArrayBuffer in JS, no JSON number
+/// arrays); state and exit events are JSON.
+#[derive(Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+enum JsonEvent {
+    State {
+        state: &'static str,
+    },
+    Exit {
+        state: &'static str,
+        exit_code: Option<i64>,
+        signal: Option<String>,
+    },
 }
 
-const MAX_INPUT: usize = 64 * 1024;
+fn channel_sink(ch: Channel<InvokeResponseBody>) -> Sink {
+    Arc::new(move |ev| {
+        let body = match ev {
+            SessionEvent::Output { seq, data } => {
+                let mut frame = seq.to_le_bytes().to_vec();
+                frame.extend_from_slice(&data);
+                InvokeResponseBody::Raw(frame)
+            }
+            SessionEvent::State { state } => json(JsonEvent::State {
+                state: state.as_str(),
+            }),
+            SessionEvent::Exit {
+                state,
+                exit_code,
+                signal,
+            } => json(JsonEvent::Exit {
+                state: state.as_str(),
+                exit_code,
+                signal,
+            }),
+        };
+        // A closed webview is not an error for the session; it can re-attach.
+        let _ = ch.send(body);
+    })
+}
 
-/// Fixed harmless demo program for the PTY spike; the UI cannot choose what runs.
-#[cfg(unix)]
-const DEMO_ARGV: &[&str] = &[
-    "sh",
-    "-c",
-    "echo 'Orkivo PTY demo. Type a line (exit to quit).'; \
-     while printf '> ' && read -r l && [ \"$l\" != exit ]; do \
-       printf 'echo: %s | size: %s\\n' \"$l\" \"$(stty size)\"; done",
-];
+fn json(ev: JsonEvent) -> InvokeResponseBody {
+    InvokeResponseBody::Json(serde_json::to_string(&ev).unwrap_or_default())
+}
 
 #[tauri::command]
 async fn list_workspaces(store: State<'_, Store>) -> R<Vec<Workspace>> {
@@ -80,75 +100,82 @@ async fn delete_workspace(store: State<'_, Store>, id: String) -> R<()> {
 async fn list_providers() -> R<Vec<ProviderStatus>> {
     tauri::async_runtime::spawn_blocking(provider::detect_all)
         .await
-        .map_err(|_| invalid("detection task failed"))
+        .map_err(|_| orkivo_core::Error::Io("detection task failed".into()).into())
 }
 
 #[tauri::command]
-fn start_demo_session(
-    sessions: State<'_, Sessions>,
+async fn list_connection_profiles(store: State<'_, Store>) -> R<Vec<ConnectionProfile>> {
+    Ok(store.list_profiles().await?)
+}
+
+/// The user confirms the executable found on PATH for `kind`; it must pass the trust policy.
+#[tauri::command]
+async fn confirm_executable(store: State<'_, Store>, kind: ProviderKind) -> R<ConnectionProfile> {
+    let path = std::env::var_os("PATH");
+    let found = provider::locate(kind, path.as_deref()).ok_or(orkivo_core::Error::NotFound)?;
+    let t = verify_executable(&found)?;
+    Ok(store
+        .upsert_profile(
+            kind,
+            kind.label(),
+            &t.path.to_string_lossy(),
+            &t.fingerprint,
+        )
+        .await?)
+}
+
+#[tauri::command]
+async fn start_session(
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    profile_id: String,
     rows: u16,
     cols: u16,
-    on_event: Channel<SessionEvent>,
-) -> R<String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (sessions, rows, cols, on_event);
-        Err(invalid("PTY demo is not available on this OS in Phase 00"))
-    }
-    #[cfg(unix)]
-    {
-        let (session, reader) = PtySession::spawn(DEMO_ARGV, &std::env::temp_dir(), rows, cols)?;
-        let id = next_session_id();
-        sessions.lock().unwrap().insert(id.clone(), session);
-        let (map, sid) = (sessions.inner().clone(), id.clone());
-        std::thread::spawn(move || {
-            pty::pump(reader, |seq, data| {
-                let _ = on_event.send(SessionEvent::Output {
-                    seq,
-                    data: data.to_vec(),
-                });
-            });
-            let removed = map.lock().unwrap().remove(&sid);
-            let code = removed.and_then(|mut s| s.wait().ok());
-            let _ = on_event.send(SessionEvent::Exit { code });
-        });
-        Ok(id)
-    }
+    on_event: Channel<InvokeResponseBody>,
+) -> R<SessionRecord> {
+    Ok(sup
+        .start(
+            &workspace_id,
+            &profile_id,
+            rows,
+            cols,
+            channel_sink(on_event),
+        )
+        .await?)
 }
 
 #[tauri::command]
-fn write_session_input(sessions: State<'_, Sessions>, id: String, data: String) -> R<()> {
-    if data.len() > MAX_INPUT {
-        return Err(invalid("input too large"));
-    }
-    with_session(&sessions, &id, |s| s.write(data.as_bytes()))
+fn attach_session(
+    sup: State<'_, Sup>,
+    id: String,
+    on_event: Channel<InvokeResponseBody>,
+) -> R<Response> {
+    Ok(Response::new(sup.attach(&id, channel_sink(on_event))?))
 }
 
 #[tauri::command]
-fn resize_session(sessions: State<'_, Sessions>, id: String, rows: u16, cols: u16) -> R<()> {
-    with_session(&sessions, &id, |s| s.resize(rows, cols))
+fn write_session_input(sup: State<'_, Sup>, id: String, data: String) -> R<()> {
+    Ok(sup.write(&id, data.as_bytes())?)
 }
 
 #[tauri::command]
-fn stop_session(sessions: State<'_, Sessions>, id: String) -> R<()> {
-    with_session(&sessions, &id, PtySession::cancel)
+fn resize_session(sup: State<'_, Sup>, id: String, rows: u16, cols: u16) -> R<()> {
+    Ok(sup.resize(&id, rows, cols)?)
 }
 
-fn with_session(
-    sessions: &Sessions,
-    id: &str,
-    f: impl FnOnce(&mut PtySession) -> orkivo_core::Result<()>,
-) -> R<()> {
-    let mut map = sessions.lock().unwrap();
-    let s = map.get_mut(id).ok_or(orkivo_core::Error::NotFound)?;
-    Ok(f(s)?)
+#[tauri::command]
+fn ack_session_output(sup: State<'_, Sup>, id: String, total: u64) -> R<()> {
+    Ok(sup.ack(&id, total)?)
 }
 
-#[cfg(unix)]
-fn next_session_id() -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    format!("session-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+#[tauri::command]
+fn stop_session(sup: State<'_, Sup>, id: String) -> R<()> {
+    Ok(sup.stop(&id)?)
+}
+
+#[tauri::command]
+async fn list_sessions(store: State<'_, Store>) -> R<Vec<SessionRecord>> {
+    Ok(store.list_sessions(100).await?)
 }
 
 fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Builder<Rt> {
@@ -158,32 +185,52 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         rename_workspace,
         delete_workspace,
         list_providers,
-        start_demo_session,
+        list_connection_profiles,
+        confirm_executable,
+        start_session,
+        attach_session,
         write_session_input,
         resize_session,
-        stop_session
+        ack_session_output,
+        stop_session,
+        list_sessions
     ])
+}
+
+/// Opens the store, marks sessions left over from a previous run as INTERRUPTED and builds
+/// the supervisor.
+fn init_state(db: &std::path::Path) -> Result<(Store, Sup), orkivo_core::Error> {
+    let store = tauri::async_runtime::block_on(async {
+        let store = Store::open(db).await?;
+        store.reconcile_interrupted().await?;
+        Ok::<_, orkivo_core::Error>(store)
+    })?;
+    let rt = tauri::async_runtime::handle().inner().clone();
+    let sup = Supervisor::new(store.clone(), rt, Limits::default());
+    Ok((store, sup))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let sessions: Sessions = Arc::default();
     with_commands(tauri::Builder::default())
-        .manage(sessions.clone())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let store = tauri::async_runtime::block_on(Store::open(&dir.join("orkivo.db")))?;
+            let (store, sup) = init_state(&dir.join("orkivo.db"))?;
             app.manage(store);
+            app.manage(sup);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to build Orkivo")
-        .run(move |_, event| {
-            // MVP policy: stop all sessions on exit (confirmation dialog is Phase 02).
-            if let tauri::RunEvent::Exit = event {
-                for s in sessions.lock().unwrap().values_mut() {
-                    let _ = s.cancel();
+        .run(|app, event| {
+            // Alpha policy: stop all sessions on exit, bounded wait (confirmation is Phase 02).
+            if let tauri::RunEvent::Exit = event
+                && let Some(sup) = app.try_state::<Sup>()
+            {
+                let pending = sup.shutdown(Duration::from_secs(5));
+                if !pending.is_empty() {
+                    eprintln!("orkivo: sessions still stopping at exit: {pending:?}");
                 }
             }
         });
@@ -223,13 +270,33 @@ mod tests {
         .map(|b| b.deserialize().unwrap())
     }
 
+    /// The JSON event shape is part of the IPC contract (field names must be camelCase).
+    #[test]
+    fn session_event_json_contract() {
+        let ev = serde_json::to_value(JsonEvent::Exit {
+            state: "EXITED",
+            exit_code: Some(0),
+            signal: None,
+        })
+        .unwrap();
+        assert_eq!(
+            ev,
+            serde_json::json!({"kind": "exit", "state": "EXITED", "exitCode": 0, "signal": null})
+        );
+        let st = serde_json::to_value(JsonEvent::State { state: "STOPPING" }).unwrap();
+        assert_eq!(
+            st,
+            serde_json::json!({"kind": "state", "state": "STOPPING"})
+        );
+    }
+
     #[test]
     fn typed_ipc_request_result_and_error_contract() {
         let tmp = tempfile::tempdir().unwrap();
-        let store = tauri::async_runtime::block_on(Store::open(&tmp.path().join("t.db"))).unwrap();
+        let (store, sup) = init_state(&tmp.path().join("t.db")).unwrap();
         let app = with_commands(mock_builder())
             .manage(store)
-            .manage(Sessions::default())
+            .manage(sup)
             .build(mock_context(noop_assets()))
             .unwrap();
         let wv = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -262,5 +329,64 @@ mod tests {
 
         let providers = invoke(&wv, "list_providers", serde_json::json!({})).unwrap();
         assert_eq!(providers.as_array().unwrap().len(), 2);
+        assert_eq!(providers[0]["capabilities"]["ptyLaunch"], "supported");
+        assert_eq!(providers[0]["capabilities"]["structuredChat"], "unknown");
+
+        // Workspace without a folder.
+        let notes = invoke(
+            &wv,
+            "create_workspace",
+            serde_json::json!({"input": {"name": "Notes", "rootPath": null, "category": null}}),
+        )
+        .unwrap();
+        assert!(notes["rootPath"].is_null());
+
+        let profiles = invoke(&wv, "list_connection_profiles", serde_json::json!({})).unwrap();
+        assert_eq!(profiles, serde_json::json!([]));
+
+        // Session commands validate before touching any process.
+        let err = invoke(
+            &wv,
+            "start_session",
+            serde_json::json!({"workspaceId": ws["id"], "profileId": "nope", "rows": 24, "cols": 80,
+                               "onEvent": "__CHANNEL__:1"}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "NOT_FOUND");
+        for (cmd, body) in [
+            (
+                "ack_session_output",
+                serde_json::json!({"id": "nope", "total": 1}),
+            ),
+            (
+                "resize_session",
+                serde_json::json!({"id": "nope", "rows": 10, "cols": 10}),
+            ),
+            (
+                "write_session_input",
+                serde_json::json!({"id": "nope", "data": "x"}),
+            ),
+        ] {
+            assert_eq!(
+                invoke(&wv, cmd, body).unwrap_err()["code"],
+                "NOT_FOUND",
+                "{cmd}"
+            );
+        }
+        let big = "x".repeat(64 * 1024 + 1);
+        let err = invoke(
+            &wv,
+            "write_session_input",
+            serde_json::json!({"id": "nope", "data": big}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "INVALID_INPUT");
+        assert_eq!(
+            invoke(&wv, "list_sessions", serde_json::json!({})).unwrap(),
+            serde_json::json!([])
+        );
+
+        // No generic execution surface exists.
+        assert!(invoke(&wv, "start_demo_session", serde_json::json!({})).is_err());
     }
 }

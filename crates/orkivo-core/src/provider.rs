@@ -1,13 +1,14 @@
-//! Provider detection spike: locate CLI on PATH and read `--version`.
-//! No auth inspection, no config/credential file reads, no inference.
-use serde::Serialize;
+//! Providers: detection (PATH + `--version`), capability registry, launch spec and
+//! executable trust. No auth inspection, no config/credential file reads, no inference.
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
     ClaudeCode,
@@ -23,6 +24,60 @@ impl ProviderKind {
             ProviderKind::Codex => "codex",
         }
     }
+
+    /// Stable storage/IPC identifier (matches the serde name).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "claudeCode",
+            ProviderKind::Codex => "codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "Claude Code",
+            ProviderKind::Codex => "Codex CLI",
+        }
+    }
+
+    /// Capability registry. Anything not verified is `Unknown`, never assumed `Unsupported`.
+    pub fn capabilities(self) -> Capabilities {
+        // Both providers ship an interactive CLI; nothing else is verified yet.
+        Capabilities {
+            pty_launch: Support::Supported,
+            structured_chat: Support::Unknown,
+            resume: Support::Unknown,
+            usage: Support::Unknown,
+            multiple_profiles: Support::Unknown,
+        }
+    }
+
+    /// Launch spec: argv array only, built here; the UI never supplies arguments.
+    pub fn launch_argv(self, executable: &Path) -> Vec<String> {
+        vec![executable.to_string_lossy().into_owned()]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Support {
+    Supported,
+    Unsupported,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    pub pty_launch: Support,
+    pub structured_chat: Support,
+    pub resume: Support,
+    pub usage: Support,
+    pub multiple_profiles: Support,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -41,6 +96,7 @@ pub enum Detection {
 pub struct ProviderStatus {
     pub kind: ProviderKind,
     pub detection: Detection,
+    pub capabilities: Capabilities,
 }
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -48,15 +104,23 @@ const MAX_VERSION_LEN: usize = 200;
 
 /// Searches the given PATH-style value (the process PATH in production, fixtures in tests).
 pub fn detect(kind: ProviderKind, search_path: Option<&OsStr>) -> ProviderStatus {
-    let cwd = std::env::temp_dir();
-    let detection = match which::which_in(kind.executable(), search_path, cwd) {
-        Ok(path) => Detection::Found {
+    let detection = match locate(kind, search_path) {
+        Some(path) => Detection::Found {
             version: read_version(&path),
             path: path.to_string_lossy().into_owned(),
         },
-        Err(_) => Detection::Missing,
+        None => Detection::Missing,
     };
-    ProviderStatus { kind, detection }
+    ProviderStatus {
+        kind,
+        detection,
+        capabilities: kind.capabilities(),
+    }
+}
+
+/// Finds the provider executable on a PATH-style value.
+pub fn locate(kind: ProviderKind, search_path: Option<&OsStr>) -> Option<PathBuf> {
+    which::which_in(kind.executable(), search_path, std::env::temp_dir()).ok()
 }
 
 pub fn detect_all() -> Vec<ProviderStatus> {
@@ -96,6 +160,90 @@ fn read_version(exe: &Path) -> Option<String> {
         .trim()
         .to_owned();
     (!line.is_empty()).then(|| line.chars().take(MAX_VERSION_LEN).collect())
+}
+
+/// A resolved, policy-checked executable and its metadata fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedExecutable {
+    pub path: PathBuf,
+    pub fingerprint: String,
+}
+
+/// Executable trust policy. Resolves symlinks, then requires a regular executable file whose
+/// file and every ancestor directory are owned by the current user or root and are not
+/// group/world-writable (root-owned sticky directories such as /tmp are allowed).
+/// The fingerprint (dev, inode, size, mtime, ctime) detects replacement after confirmation.
+/// Limitation: for script launchers (e.g. `#!/usr/bin/env node`) only the script is checked,
+/// not its interpreter.
+pub fn verify_executable(path: &Path) -> Result<TrustedExecutable> {
+    let untrusted = |why: &str| Error::ExecutableUntrusted(format!("{}: {why}", path.display()));
+    let canon = path
+        .canonicalize()
+        .map_err(|_| untrusted("cannot be resolved"))?;
+    let meta = std::fs::metadata(&canon).map_err(|_| untrusted("cannot be read"))?;
+    if !meta.is_file() {
+        return Err(untrusted("not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(untrusted("not executable"));
+        }
+        let uid = rustix::process::getuid().as_raw();
+        let ok_owner = |m: &std::fs::Metadata| m.uid() == uid || m.uid() == 0;
+        if !ok_owner(&meta) || meta.mode() & 0o022 != 0 {
+            return Err(untrusted(
+                "file is writable by others or not owned by you/root",
+            ));
+        }
+        for dir in canon.ancestors().skip(1) {
+            let m = std::fs::metadata(dir).map_err(|_| untrusted("parent cannot be read"))?;
+            let sticky_root = m.mode() & 0o1000 != 0 && m.uid() == 0;
+            if !ok_owner(&m) || (m.mode() & 0o022 != 0 && !sticky_root) {
+                return Err(untrusted(&format!(
+                    "directory {} is writable by others or not owned by you/root",
+                    dir.display()
+                )));
+            }
+        }
+        let fingerprint = format!(
+            "{}:{}:{}:{}.{}:{}.{}",
+            meta.dev(),
+            meta.ino(),
+            meta.size(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        );
+        Ok(TrustedExecutable {
+            path: canon,
+            fingerprint,
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        // Windows trust policy is deferred with Windows PTY (Phase 00 decision).
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_nanos());
+        Ok(TrustedExecutable {
+            fingerprint: format!("{}:{modified}", meta.len()),
+            path: canon,
+        })
+    }
+}
+
+/// Launch-time check: the executable must still pass policy and match the confirmed one.
+pub fn recheck_executable(path: &Path, confirmed_fingerprint: &str) -> Result<TrustedExecutable> {
+    let t = verify_executable(path)?;
+    if t.path != path || t.fingerprint != confirmed_fingerprint {
+        return Err(Error::ExecutableChanged);
+    }
+    Ok(t)
 }
 
 #[cfg(all(test, unix))]
@@ -139,6 +287,87 @@ mod tests {
             s.detection,
             Detection::Found { version: None, .. }
         ));
+    }
+
+    #[test]
+    fn capabilities_are_explicit_and_argv_has_no_extra_args() {
+        let c = ProviderKind::Codex.capabilities();
+        assert_eq!(c.pty_launch, Support::Supported);
+        assert_eq!(c.structured_chat, Support::Unknown);
+        assert_eq!(
+            ProviderKind::ClaudeCode.launch_argv(Path::new("/x/claude")),
+            vec!["/x/claude"]
+        );
+        assert_eq!(
+            ProviderKind::parse("claudeCode"),
+            Some(ProviderKind::ClaudeCode)
+        );
+        assert_eq!(ProviderKind::parse("nope"), None);
+    }
+
+    fn private_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        d
+    }
+
+    #[test]
+    fn trust_accepts_private_executable_and_resolves_symlinks() {
+        let tmp = private_dir();
+        fake_cli(tmp.path(), "real", "true");
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
+        let t = verify_executable(&tmp.path().join("link")).unwrap();
+        assert_eq!(t.path, tmp.path().join("real").canonicalize().unwrap());
+        assert!(recheck_executable(&t.path, &t.fingerprint).is_ok());
+    }
+
+    #[test]
+    fn trust_rejects_unsafe_files() {
+        let tmp = private_dir();
+        fake_cli(tmp.path(), "ww", "true");
+        std::fs::set_permissions(
+            tmp.path().join("ww"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join("plain"), "x").unwrap();
+        std::fs::create_dir(tmp.path().join("open")).unwrap();
+        fake_cli(&tmp.path().join("open"), "inner", "true");
+        std::fs::set_permissions(
+            tmp.path().join("open"),
+            std::fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        for name in ["ww", "plain", "open/inner", "missing"] {
+            let err = verify_executable(&tmp.path().join(name)).unwrap_err();
+            assert_eq!(err.code(), "EXECUTABLE_UNTRUSTED", "{name}: {err}");
+        }
+    }
+
+    #[test]
+    fn trust_detects_replacement_and_symlink_swap() {
+        let tmp = private_dir();
+        fake_cli(tmp.path(), "cli", "echo one");
+        fake_cli(tmp.path(), "other", "echo two");
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(tmp.path().join("cli"), &link).unwrap();
+        let t = verify_executable(&link).unwrap();
+
+        // Replaced in place (new inode).
+        std::fs::remove_file(tmp.path().join("cli")).unwrap();
+        fake_cli(tmp.path(), "cli", "echo evil");
+        assert_eq!(
+            recheck_executable(&t.path, &t.fingerprint)
+                .unwrap_err()
+                .code(),
+            "EXECUTABLE_CHANGED"
+        );
+
+        // Symlink swapped to another binary: the canonical path no longer matches.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("other"), &link).unwrap();
+        let swapped = verify_executable(&link).unwrap();
+        assert_ne!(swapped.path, t.path);
     }
 
     #[test]

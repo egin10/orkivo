@@ -1,6 +1,8 @@
-//! Orkivo core: storage, provider detection and PTY sessions. No Tauri dependency.
+//! Orkivo core: storage, providers (detection, capabilities, executable trust), PTY and the
+//! session supervisor. No Tauri dependency.
 pub mod provider;
 pub mod pty;
+pub mod session;
 pub mod storage;
 
 use std::fmt;
@@ -10,6 +12,11 @@ use std::fmt;
 pub enum Error {
     InvalidInput(String),
     NotFound,
+    Conflict(String),
+    ExecutableUntrusted(String),
+    ExecutableChanged,
+    InputBusy,
+    NotRunning,
     Storage(String),
     Io(String),
 }
@@ -19,6 +26,11 @@ impl Error {
         match self {
             Error::InvalidInput(_) => "INVALID_INPUT",
             Error::NotFound => "NOT_FOUND",
+            Error::Conflict(_) => "CONFLICT",
+            Error::ExecutableUntrusted(_) => "EXECUTABLE_UNTRUSTED",
+            Error::ExecutableChanged => "EXECUTABLE_CHANGED",
+            Error::InputBusy => "INPUT_BUSY",
+            Error::NotRunning => "NOT_RUNNING",
             Error::Storage(_) => "STORAGE",
             Error::Io(_) => "IO",
         }
@@ -28,8 +40,17 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::InvalidInput(m) | Error::Storage(m) | Error::Io(m) => f.write_str(m),
+            Error::InvalidInput(m)
+            | Error::Conflict(m)
+            | Error::ExecutableUntrusted(m)
+            | Error::Storage(m)
+            | Error::Io(m) => f.write_str(m),
             Error::NotFound => f.write_str("not found"),
+            Error::ExecutableChanged => {
+                f.write_str("executable changed since it was confirmed; confirm it again")
+            }
+            Error::InputBusy => f.write_str("session input queue is full"),
+            Error::NotRunning => f.write_str("session is not running"),
         }
     }
 }

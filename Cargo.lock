@@ -2404,6 +2404,7 @@ name = "orkivo-core"
 version = "0.0.1"
 dependencies = [
  "portable-pty",
+ "rustix",
  "serde",
  "sqlx",
  "tempfile",

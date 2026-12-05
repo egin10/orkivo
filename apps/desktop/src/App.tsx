@@ -4,8 +4,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { api, errorMessage, type ProviderStatus, type Workspace } from "@/ipc";
-import { DemoTerminal } from "@/Terminal";
+import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
+import { SessionTerminal } from "@/Terminal";
 
 const SECTIONS = [
   "Overview",
@@ -65,7 +65,7 @@ export default function App() {
         <h1 className="mb-4 text-2xl font-semibold">{section}</h1>
         {section === "Overview" && <Providers />}
         {section === "Workspaces" && <Workspaces />}
-        {section === "Sessions" && <DemoTerminal />}
+        {section === "Sessions" && <SessionTerminal />}
         {PLANNED[section] && <Empty text={PLANNED[section]} />}
       </main>
     </div>
@@ -76,35 +76,60 @@ const Empty = ({ text }: { text: string }) => <p className="text-muted-foregroun
 
 function Providers() {
   const [providers, setProviders] = useState<ProviderStatus[] | null>(null);
+  const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    api.listProviders().then(setProviders, (e) => setError(errorMessage(e)));
+    Promise.all([api.listProviders(), api.listConnectionProfiles()]).then(([p, c]) => {
+      setProviders(p);
+      setProfiles(c);
+    }, (e) => setError(errorMessage(e)));
   }, []);
-  if (error) return <p role="alert" className="text-destructive">{error}</p>;
-  if (!providers) return <p className="text-muted-foreground">Detecting providers…</p>;
+  const confirm = (p: ProviderStatus) => {
+    setError(null);
+    api.confirmExecutable(p.kind).then(
+      (c) => setProfiles((all) => [...all.filter((x) => x.providerKind !== c.providerKind), c]),
+      (e) => setError(errorMessage(e)),
+    );
+  };
+  if (!providers) return error ? <p role="alert" className="text-destructive">{error}</p> : <p className="text-muted-foreground">Detecting providers…</p>;
   const label = { claudeCode: "Claude Code", codex: "Codex CLI" };
   return (
-    <div className="grid gap-4 sm:grid-cols-2">
-      {providers.map((p) => (
-        <Card key={p.kind}>
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              {label[p.kind]}
-              <Badge variant={p.detection.status === "found" ? "default" : "outline"}>
-                {p.detection.status === "found" ? "Installed" : "Not found"}
-              </Badge>
-            </CardTitle>
-            <CardDescription>
-              {p.detection.status === "found"
-                ? `${p.detection.version ?? "Version unknown"} · ${p.detection.path}`
-                : "Not found on PATH. Install it with the provider's official instructions, then reopen Orkivo."}
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="text-sm text-muted-foreground">
-            Sign-in happens in the provider's own CLI. Orkivo does not read credentials.
-          </CardContent>
-        </Card>
-      ))}
+    <div className="flex flex-col gap-4">
+      {error && <p role="alert" className="text-destructive">{error}</p>}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {providers.map((p) => {
+          const profile = profiles.find((c) => c.providerKind === p.kind);
+          const unknown = Object.entries(p.capabilities).filter(([, v]) => v === "unknown").length;
+          return (
+            <Card key={p.kind}>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2">
+                  {label[p.kind]}
+                  <Badge variant={p.detection.status === "found" ? "default" : "outline"}>
+                    {p.detection.status === "found" ? "Installed" : "Not found"}
+                  </Badge>
+                  {profile && <Badge variant="secondary">Confirmed</Badge>}
+                </CardTitle>
+                <CardDescription>
+                  {p.detection.status === "found"
+                    ? `${p.detection.version ?? "Version unknown"} · ${p.detection.path}`
+                    : "Not found on PATH. Install it with the provider's official instructions, then reopen Orkivo."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground">
+                <p>Terminal launch: {p.capabilities.ptyLaunch}. Other capabilities unknown: {unknown}.</p>
+                {profile && <p className="break-all">Confirmed executable: {profile.executablePath}</p>}
+                <p>Sign-in happens in the provider's own CLI. Orkivo does not read credentials.</p>
+                {p.detection.status === "found" && (
+                  <Button variant="outline" size="sm" className="self-start" onClick={() => confirm(p)}>
+                    {profile ? "Re-confirm executable" : "Confirm executable"}
+                  </Button>
+                )}
+              </CardContent>
+            </Card>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -122,7 +147,7 @@ function Workspaces() {
   const create = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    run(api.createWorkspace(name, rootPath).then(() => (setName(""), setRootPath(""))));
+    run(api.createWorkspace(name, rootPath.trim() || null).then(() => (setName(""), setRootPath(""))));
   };
   const rename = (w: Workspace) => {
     const next = window.prompt("New name", w.name);
@@ -133,7 +158,7 @@ function Workspaces() {
     <div className="flex max-w-2xl flex-col gap-4">
       <form onSubmit={create} className="flex flex-wrap gap-2" aria-label="Create workspace">
         <Input aria-label="Workspace name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} className="w-40" />
-        <Input aria-label="Folder path" placeholder="/absolute/folder/path" value={rootPath} onChange={(e) => setRootPath(e.target.value)} className="flex-1" />
+        <Input aria-label="Folder path" placeholder="/absolute/folder/path (optional)" value={rootPath} onChange={(e) => setRootPath(e.target.value)} className="flex-1" />
         <Button type="submit">Create</Button>
       </form>
       <p className="text-xs text-muted-foreground">
@@ -146,7 +171,7 @@ function Workspaces() {
           <li key={w.id} className="flex items-center gap-2 rounded-lg border p-3">
             <div className="min-w-0 flex-1">
               <div className="font-medium">{w.name}</div>
-              <div className="truncate text-xs text-muted-foreground">{w.rootPath}</div>
+              <div className="truncate text-xs text-muted-foreground">{w.rootPath ?? "No folder"}</div>
             </div>
             <Button variant="outline" size="sm" onClick={() => rename(w)}>Rename</Button>
             <Button variant="destructive" size="sm" onClick={() => run(api.deleteWorkspace(w.id))}>Remove</Button>
