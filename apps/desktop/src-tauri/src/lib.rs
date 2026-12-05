@@ -1,6 +1,8 @@
 //! Thin Tauri layer: typed commands over orkivo-core. No generic shell or filesystem IPC.
 use orkivo_core::provider::{self, ProviderStatus};
-use orkivo_core::pty::{self, PtySession};
+#[cfg(unix)]
+use orkivo_core::pty;
+use orkivo_core::pty::PtySession;
 use orkivo_core::storage::{NewWorkspace, Store, Workspace};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -33,6 +35,8 @@ fn invalid(message: &str) -> IpcError {
 type R<T> = Result<T, IpcError>;
 type Sessions = Arc<Mutex<HashMap<String, PtySession>>>;
 
+// The PTY demo is Unix-only in Phase 00; on Windows these are unused.
+#[cfg_attr(not(unix), allow(dead_code))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 enum SessionEvent {
@@ -140,6 +144,7 @@ fn with_session(
     Ok(f(s)?)
 }
 
+#[cfg(unix)]
 fn next_session_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
