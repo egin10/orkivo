@@ -1,6 +1,6 @@
 # Orkivo — Phase 00 / Sprint 01 Report
 
-Date: 2026-12-05, gate-review update 2026-12-06 · Candidate code SHA: `cb1384b` (local, not pushed; remote `main` = `ea35857`) · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
+Date: 2026-12-05, gate closed 2026-12-06 · Gate candidate SHA: `259ec87` (CI run 47549291567) · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
 Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). After human approval, the repo was initialized and pushed to `github.com/egin10/orkivo` (private) on 2026-12-05.
 
 ## 1. Implementation summary
@@ -180,7 +180,7 @@ Remaining human-only (optional, low risk): type directly with the physical keybo
 |---|---|---|
 | Candidate SHA verified in CI | **PASS**: `259ec87aa7662044a30a2d0b0bf4175551bf6750`, run 47549291567, Linux/macOS/Windows all PASS. Tested SHA equals the candidate | Done. Later commits that only touch docs (such as recording this result) are not re-run in CI |
 | Native Linux UAT | PASS (checks 1–14 automated; real window close, OS resize and screenshots under XWayland). Physical keyboard input NOT RUN | Optional human keyboard check (§9) |
-| Native macOS UAT (Mac mini M2) | NOT RUN | Human runs §9 on the Mac mini |
+| Native macOS UAT (Mac mini M2) | NOT RUN, **WAIVED** for Phase 00 closure (human decision 2026-12-06) | Must run on the Mac mini before Developer Alpha (Phase 02) |
 | Release-build memory measured | Measured; target **FAIL** (308 MiB vs 150 MiB). **Accepted for Phase 00 closure** (human decision 2026-12-06) | Target stays at 150 MiB. Investigation of WebView/app memory is required before Developer Alpha |
 | Release-build startup measured | PASS: 307 ms to first IPC, warm OS cache | First launch after reboot: optional, recorded separately, NOT RUN. No root or drop_caches used |
 | Dependency audit status | PASS: npm 0 vulnerabilities; cargo audit 0 vulnerabilities, 1 unmaintained warning (§5) | Done |
@@ -196,8 +196,18 @@ Remaining human-only (optional, low risk): type directly with the physical keybo
 - No cross-session lock contention (the session-map mutex is held during writes).
 - Executable trust for detected `claude`/`codex` binaries (currently first-on-PATH, no identity check).
 
-**Gate status: NOT READY TO CLOSE.** Remaining: native macOS UAT (NOT RUN, Mac mini unavailable). ROADMAP requires native macOS UAT for the exit gate, so closing without it needs your explicit waiver or a later Mac mini run. On Linux, only the optional physical-keyboard check remains.
+**Gate status: CLOSED** (human decision 2026-12-06, at candidate `259ec87`, CI run 47549291567).
 
-## 11. Decisions needed from you
-1. macOS UAT is NOT RUN. Either waive it explicitly for Phase 00 closure, or keep the gate open until the Mac mini is available.
-2. Authorize Phase 01 (Shared Core and Provider Engine) once the gate is closed.
+Accepted exceptions:
+- macOS native UAT NOT RUN and waived; it must run before Developer Alpha.
+- Idle memory FAIL (308 MiB vs 150 MiB); investigate before Developer Alpha.
+- Windows PTY and process-tree cleanup deferred.
+- Linux physical-keyboard check NOT RUN (optional).
+
+## 11. Carry-forward and next decision
+Carried into later phases:
+- Phase 01 gates before any real agent runs: PTY backpressure / bounded output, no cross-session lock contention, executable trust.
+- Before Developer Alpha: macOS native UAT, memory investigation, and replacing `window.prompt` with an in-app dialog.
+- Monitor RUSTSEC-2026-0543 (`chrono`, transitive via Tauri).
+
+**Next decision:** Phase 01 (Shared Core and Provider Engine) has not started and needs explicit authorization.
