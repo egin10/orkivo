@@ -18,14 +18,13 @@ Status: Proposed baseline. Versions must be verified and pinned during Phase 00;
 | HTTP | reqwest | Only when necessary; verify TLS backend |
 | Tests | cargo test, Vitest, Playwright | Browser tests mock IPC; native smoke tests separate |
 | CI | GitHub Actions | Linux/macOS/Windows matrix; pin actions; no paid AI calls |
-| Future mobile | Tauri 2 | Validate plugin parity and app store constraints |
 | Future cloud | Go, PostgreSQL, optional Redis, Nginx | Separate service only after validation |
 
 ## Dependency rules
 Use maintained packages with compatible licenses; pin exact resolved dependencies via lockfiles. Verify official docs, package source and license before introducing a dependency. Avoid unneeded frameworks, network services and unsafe Rust. Any unsafe code needs documented invariant and review. Do not upgrade major versions incidentally. Record ADR for significant architecture changes. Run cargo fmt, clippy, test; npm typecheck, lint, test, build. Evaluate cargo audit and npm audit findings, do not auto-fix breaking upgrades. Generate SBOM and sign releases before public distribution where feasible.
 
 ## Development environment
-CachyOS Linux x64 primary; Mac mini M2 native macOS ARM64 secondary; Windows x64 native test environment still required. macOS Intel release requires separate native validation. Use official prerequisite instructions for WebKitGTK/system packages, Xcode tools, MSVC/WebView2. Pin supported Node LTS and Rust after successful smoke build; document exact commands in README. Do not assume cross-build equals native test.
+CachyOS Linux x64 primary; Mac mini M2 native macOS ARM64 secondary; Windows x64 requires native validation before it is advertised. macOS Intel release requires separate native validation. Use official prerequisite instructions for WebKitGTK/system packages, Xcode tools, MSVC/WebView2. Pin supported Node LTS and Rust after successful smoke build; document exact commands in README. Do not assume cross-build equals native test.
 
 ## Official verification references
 - https://v2.tauri.app/start/prerequisites/

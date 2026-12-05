@@ -1,46 +1,37 @@
 # Orkivo — Product Requirements Document
 
-Status: Proposed baseline | Version: 0.1 | 2026-12-05
+Status: Product direction agreed | 2026-12-06
 
 ## Vision
-Every AI. Every Agent. One Workspace. Orkivo is a local-first, multi-provider AI agent workspace for work, business and everyday life. Developer-first, not developer-only. Orkivo manages existing agents; it is not an LLM provider or an account reseller.
+Every AI. Every Agent. Everyone.
+
+Orkivo is a local-first Universal AI Agent Workspace for work, business, and everyday life. Its go-to-market starts with developers and its product design serves a broader audience.
 
 ## Users and problem
-Primary: individual developers and small engineering teams using multiple CLI agents, folders, MCP servers and skills. Secondary: researchers, content creators, analysts and business users who need a visual interface. Their problems are fragmented configuration, scattered sessions, difficult setup and limited visibility into usage. Validate willingness to pay through interviews and actual recurring use, not download counts alone.
+Developer Alpha serves developers and small engineering teams using multiple CLI agents. Universal Alpha starts with researchers who repeatedly summarize documents, with data analysts as an adjacent persona to validate. The product addresses fragmented configurations, scattered sessions, and difficulty returning to previous work.
 
 ## Product principles
-- Local-first: no Orkivo account or cloud required for desktop MVP; online providers still require internet and their own authentication.
+- Local-first: no Orkivo account or cloud required for desktop releases; online providers still require internet and their own authentication.
 - Provider-neutral: explicit capability detection; no promises of feature parity.
 - Privacy by default: no outbound product telemetry by default; no credential, prompt, source code or terminal output uploads.
 - User control: explicit install/update consent, visible process state, cancellation and review of permissions.
-- General-purpose workspace: folder may be a repository, document collection or ordinary directory; Git optional.
+- General-purpose workspace: a workspace can exist without a folder. Folder association and Git are optional.
 
-## MVP scope (P0 unless marked)
-| ID | Requirement | Acceptance |
-|---|---|---|
-| FR-01 | First-run onboarding | Detect supported installed providers; show missing/incompatible status and actionable instructions; no forced login |
-| FR-02 | Workspace CRUD | Create, rename, open and remove workspace metadata; selecting a folder never modifies it; deleting workspace never deletes user files |
-| FR-03 | Provider management | Detect Claude Code and Codex CLI, show executable/version; launch with provider-native auth; explicit install/update only via reviewed supported methods (P1 if feasibility fails) |
-| FR-04 | Session runtime | Launch real PTY in selected folder; stream input/output, resize, cancel and show exit code; prevent orphaned process tree where OS permits |
-| FR-05 | Terminal workspace | Tabs, independent sessions, keyboard input, ANSI rendering; horizontal/vertical split (P1 if needed) |
-| FR-06 | Session metadata | Persist workspace/provider/start/end/status; restore workspace after restart, never claim running session survives process exit |
-| FR-07 | Agent profiles | Name, provider, instructions and optional supported skill/MCP configuration; reject unsupported options visibly |
-| FR-08 | Curated extensions | Inspect, install, update/remove approved MCP and skill entries; show source, version, permission, backup and rollback; no arbitrary remote scripts |
-| FR-09 | Local usage | Show supported token/session metrics, source, freshness and coverage; unknown != zero; separate API-equivalent cost from actual invoice; quota optional |
-| FR-10 | Settings | Theme, terminal preferences, data location/retention, export/delete local metadata |
-| FR-11 | Release | Native verified Linux x64 and macOS ARM64 first; Windows x64 and macOS Intel after native verification; install/uninstall documentation |
+## Release scope
 
-## Main journeys
-1. Install desktop → detect provider → authenticate via native provider → create workspace → start session → interact → end session → view metadata.
-2. Create profile → choose supported provider → preview instructions/permissions → launch in workspace.
-3. Inspect extension → review source and changes → approve installation → verify → rollback if needed.
-4. Open usage → filter by provider/workspace/date → inspect data coverage → export metadata.
+- **Developer Alpha** detects supported Claude Code and Codex CLIs, uses provider-native login, and runs a real PTY from a selected folder. Users can interact, resize, cancel, see exit status, and reopen local session metadata. Workspace removal preserves source files. One active connection profile per provider is sufficient.
+- **Universal Alpha** uses one official structured integration with a participant-owned API key. A researcher creates a workspace without Git, selects a provider and built-in agent profile, attaches one local text document, approves sending it, submits a chat instruction, receives a streamed response, and saves the result as Markdown. Closing and reopening Orkivo restores conversation history. The entire journey works without terminal knowledge.
+- **Public Beta** supports Simple Mode and Advanced Mode on natively validated platforms. Linux x64 and macOS ARM64 are the initial targets. Windows x64 and macOS Intel require separate native validation before being advertised. Beta includes accessible navigation, local history export and deletion, and install/uninstall documentation. Expanded profiles, MCP, skills, and usage are prioritized by pilot needs. Available usage identifies its source and coverage, and estimates stay distinct from provider invoices.
 
-## UX
-Sidebar: Overview, Workspaces, Sessions, AI Agents, Usage, MCP Tools, Skills, Settings. First run emphasizes creating a workspace. Empty/error/loading/offline states required. Desktop keyboard navigation, readable contrast, dark/light mode, accessible labels. No fake metrics in production UI. Simple Mode (chat and attachments) follows MVP, using supported structured provider interfaces rather than terminal scraping.
+## Data and privacy
 
-## Out of scope for MVP
-Cloud accounts, billing, remote host, mobile apps, public marketplace, automated multi-agent orchestration, hosted inference, universal subscription quota monitoring, credential sharing, forced rewrite of an existing external CLI. No background persistence of sessions unless separately implemented and tested.
+Attachments reference existing files by default. Copying into a workspace is optional. Show the destination and content to be sent before provider transmission and obtain explicit approval. If a file disappears or access is revoked, keep history readable and require the user to select a file again before sending. If content changes, show that it changed and require approval of the new version.
+
+Persist conversation history and generated artifacts locally. Terminal transcript persistence and cloud sync are off by default. Export and deletion cover Orkivo-managed data and explain the scope of provider-managed retention. Credential handling stays local or with the provider's official flow; Orkivo Cloud never collects provider credentials.
+
+## Beyond Public Beta
+
+Remote Host, optional Cloud, orchestration, and a curated Hub are product hypotheses. Hosted inference, universal quota monitoring, and credential sharing are outside the current scope.
 
 ## Non-functional requirements
 - UI remains responsive while agents run; bounded output buffer and backpressure; no UI-thread blocking.
@@ -50,7 +41,7 @@ Cloud accounts, billing, remote host, mobile apps, public marketplace, automated
 - Proposed performance targets on reference Linux/macOS machines: cold start <= 3 s excluding provider startup; idle app memory <= 150 MiB excluding provider processes (measure full app/WebView and report methodology); these are targets, not guarantees.
 
 ## Business model (hypotheses)
-Community free, local-first; Pro $5/month for optional sync/remote features; Team $9/member/month for centralized configuration and analytics; Enterprise custom. Model costs separate. Validate pricing before billing build. Distribution via GitHub releases, docs, developer communities and direct pilots. License and trademark/domain remain undecided pending review; do not publish proprietary code or assets without rights.
+Community Edition stays free and local-first. Personal Pro, Team, Enterprise, self-hosted offerings, and Hub revenue are hypotheses. AI provider costs are separate from Orkivo subscriptions. Validate willingness to pay before building billing. Distribution via GitHub releases, docs, developer communities and direct pilots. License and trademark/domain remain undecided pending review; do not publish proprietary code or assets without rights.
 
 ## Success gates
-Internal: daily use on Linux/macOS for one week, no critical process/credential bugs. Beta: target 20 testers, 5 team conversations, measure activation (first successful session), week-2 retention, crash-free sessions and support burden with consent. Commercial: paid pilot commitments and validated remote/cloud security before general availability.
+Internal: daily use on Linux/macOS for one week, no critical process/credential bugs. Beta: target 20 testers, 5 team conversations, measure activation (first successful session), repeat document tasks, week-2 retention, crash-free sessions and support burden with consent. Commercial: paid pilot commitments and validated remote/cloud security before general availability.

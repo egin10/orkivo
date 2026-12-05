@@ -8,6 +8,7 @@ Human is Product Owner and Lead Architect. Use three roles only by default: Back
 
 ## Hard rules
 - No commit, push, merge, tag, publish, deploy or release without explicit human approval.
+- For authorized commits, keep commit messages focused on the change and omit automated AI attribution trailers, including `Co-Authored-By: Claude`.
 - No destructive commands, credential access, paid AI calls, global tool installation, or remote service changes without explicit authorization.
 - No private provider API scraping, auth bypass, credential collection or source/prompt upload. Use documented interfaces and native login.
 - Local-first; no cloud, registration, billing, mobile or marketplace code in Phase 00.

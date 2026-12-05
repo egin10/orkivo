@@ -1,8 +1,8 @@
 # Orkivo — Starter Documentation
 
-Every AI. Every Agent. One Workspace.
+Every AI. Every Agent. Everyone.
 
-Status: Phase 00 foundation and feasibility spikes. This is not a usable product yet; see docs/PHASE_00_REPORT.md. Start with START_HERE.md. Product documents live in docs/. AGENTS.md and CLAUDE.md govern AI-assisted implementation. Architecture decisions are in docs/adr/.
+Status: Phase 00 foundation and feasibility spikes. This is not a usable product yet; see docs/PHASE_00_REPORT.md. Start with START_HERE.md. See [the roadmap](docs/ROADMAP.md) for the Developer Alpha, Universal Alpha, and Public Beta sequence. AGENTS.md and CLAUDE.md govern AI-assisted implementation. Architecture decisions are in docs/adr/.
 
 ## Layout
 ```
