@@ -1,6 +1,6 @@
 # Orkivo — Phase 00 / Sprint 01 Report
 
-Date: 2026-12-05 · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
+Date: 2026-12-05, gate-review update 2026-12-06 · Candidate code SHA: `cb1384b` (local, not pushed; remote `main` = `ea35857`) · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
 Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). After human approval, the repo was initialized and pushed to `github.com/egin10/orkivo` (private) on 2026-12-05.
 
 ## 1. Implementation summary
@@ -8,7 +8,7 @@ Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (
 - Core: SQLx/SQLite migration + workspace CRUD with input validation; Claude Code / Codex CLI detection (PATH plus `--version`, timeout, bounded output); a portable-pty session with input, resize, exit code and process-group cancel.
 - Tauri 2.13 shell: 9 typed commands, a `Channel` output stream, stable error codes, `core:default` capability only, restrictive CSP, and sessions cancelled on app exit.
 - React 19 + Vite 8 + strict TS + Tailwind 4 + shadcn (button/input/card/badge): sidebar with all PRD sections, light/dark theme, honest empty states (no metrics), provider overview, workspace CRUD, and an xterm.js demo terminal.
-- Lint/test/build tooling, a GitHub Actions matrix (pinned SHAs, not yet run), ADRs 0001–0004, and a README with setup instructions.
+- Lint/test/build tooling, a GitHub Actions matrix (pinned action SHAs; since `cb1384b` it runs only on PRs to `main` or by manual dispatch), ADRs 0001–0004, and a README with setup instructions.
 
 ## 2. Architecture decisions
 See docs/adr/0001–0004. Key points:
@@ -55,10 +55,12 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 | ORK-009 | Typed IPC spike | PASS (request/result) / event path: manual UAT pending | Rust `typed_ipc_request_result_and_error_contract` (Tauri mock runtime, real handlers) + Vitest mocked-IPC tests. The Channel event stream has no automated test |
 | ORK-010 | Provider detection | PASS | Fixture tests: found+version, missing, non-executable, version failure → unknown. Real machine: both CLIs found via `list_providers` |
 | ORK-011 | Interactive PTY spike | PASS (core, Linux) / UI terminal UAT pending | Tests: Unicode input/output, exit code 7, resize seen by `stty size`, cancel kills the background grandchild (no orphan), input validation |
-| ORK-012 | Lint/test/CI | PASS | Local gates pass; CI run 47544572097 green on Linux, macOS, Windows after two Windows fixes (§5) |
-| ORK-013 | Native UAT | NOT RUN (human) | See §9 |
+| ORK-012 | Lint/test/CI | PASS (local, `cb1384b`) / CI for candidate NOT RUN | Local gates pass at `cb1384b`. The latest green CI is run 47545896184 for `ea35857`. It does not cover `cb1384b` (§5) |
+| ORK-013 | Native UAT | Linux PASS (automated; physical keyboard NOT RUN) · macOS NOT RUN | See §9 |
 
-## 5. Test commands and results (Linux x86_64, 2026-12-05)
+## 5. Test commands and results
+Local gates were rerun 2026-12-06 on Linux x86_64 at `cb1384b`, with a clean working tree:
+
 | Command | Result |
 |---|---|
 | `cargo fmt --all --check` | PASS |
@@ -69,29 +71,53 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 | `npm run lint` | PASS |
 | `npm test` | PASS: 3 tests |
 | `npm run build` | PASS (warning: JS chunk > 500 kB, mostly xterm) |
-| `npm run tauri build -- --no-bundle` | PASS (release, 2m46s) |
-| Launch smoke (release binary, isolated `XDG_DATA_HOME`) | PASS: process up after 6 s, `_sqlx_migrations` version 1 applied |
-| `cargo audit` | BLOCKED: installing cargo-audit was denied by the agent permission guard. Human can run `cargo install cargo-audit --locked` |
-| GitHub CI run 47542598086 (commit 064fb25) | ubuntu-24.04 PASS · macos-15 PASS · windows-2025 FAIL (clippy: `SessionEvent`, `next_session_id`, `pty` import unused on non-Unix) |
-| GitHub CI run 47543397222 (commit 8ee145a) | ubuntu PASS · macos PASS · windows FAIL (IPC test used `tauri://localhost`; Windows origin is `http://tauri.localhost`) |
-| GitHub CI run 47544572097 (commit 4cc88d3) | **ubuntu-24.04 PASS · macos-15 PASS · windows-2025 PASS** |
+| `npm run tauri build -- --no-bundle` | PASS (release, 1m01s; binary sha256 prefix `4a2cd518d9631d0f`) |
+| Launch + close smoke (5 runs, §7) | PASS: starts, migrates a fresh DB, exits on SIGTERM with 0 leftover child processes |
+| `cargo audit` (cargo-audit 0.23.0, installed user-level with approval 2026-12-06; RustSec DB 1617 advisories; 465 crates in Cargo.lock) | **PASS**: exit 0, 0 vulnerabilities. 1 warning: RUSTSEC-2026-0543 `chrono` 0.4.45 unmaintained (no fixed upgrade). Transitive only (`tauri-utils` 2.11.0 → `serde_with` 3.25.0 → `chrono`). `cargo tree -i chrono --target all` prints nothing, so it is in Cargo.lock but not compiled for any target. No dependency change made; tracked for when Tauri drops it |
 | Installer bundles (deb/rpm/AppImage) | NOT RUN: out of Phase 00 scope |
+
+CI history (each result applies **only** to its own SHA):
+
+| Run | SHA | ubuntu-24.04 | macos-15 | windows-2025 |
+|---|---|---|---|---|
+| 47542598086 | `064fb25` | PASS | PASS | FAIL (Unix-only code unused under `-D warnings`) |
+| 47543397222 | `8ee145a` | PASS | PASS | FAIL (IPC test origin; Windows uses `http://tauri.localhost`) |
+| 47544572097 | `4cc88d3` | PASS | PASS | PASS |
+| 47545896184 | `ea35857` | PASS | PASS | PASS |
+| none | `cb1384b` | NOT RUN | NOT RUN | NOT RUN |
+
+`ea35857` → `cb1384b` changes: `ci.yml` triggers, five UI empty-state strings in `App.tsx`, and docs only. Rust code is unchanged. Local gates pass, but there is no CI evidence for `cb1384b` itself.
 
 Provider tests use fake shell-script CLIs. No paid inference and no credential access. The IPC smoke test calls the real `claude --version` / `codex --version` if they are installed.
 
 ## 6. Platform compatibility
 | Platform | Build | Tests | Native UAT |
 |---|---|---|---|
-| Linux x86_64 (CachyOS) | PASS | PASS | NOT RUN (interactive check by human) |
-| macOS ARM64 (Mac mini M2) | CI PASS (macos-15 runner, Apple silicon) | CI PASS (PTY tests included) | NOT RUN |
-| Windows x64 | CI PASS (windows-2025) | CI PASS (storage + IPC tests; PTY tests are Unix-only, so not run) | NOT RUN. PTY demo intentionally returns an error on non-Unix; ConPTY untested |
+| Linux x86_64 (CachyOS) | PASS | PASS | PASS (automated UI UAT incl. window close, OS resize, screenshots). Physical keyboard: NOT RUN (§9) |
+| macOS ARM64 (Mac mini M2) | CI PASS at `ea35857` (macos-15 runner) | CI PASS at `ea35857` (PTY tests included) | NOT RUN: the Mac mini was not available to this session. CI does not substitute for UAT |
+| Windows x64 | CI PASS at `ea35857` | CI PASS (storage + IPC tests; PTY tests are Unix-only, so not run) | NOT RUN. **Not validated:** Windows PTY (ConPTY) and process-tree cleanup. The demo returns an error on non-Unix |
 | macOS Intel | NOT RUN | NOT RUN | NOT RUN |
 
 CI includes macOS and Windows jobs, but a passing CI run will not substitute for native UAT. PTY tests are `cfg(unix)` and do not run on Windows.
 
 ## 7. Known issues and limitations
-- **Memory:** 8 s after launch, idle, Overview page. PSS from `/proc/<pid>/smaps_rollup`, summed over the app and its children: orkivo-desktop 101.0 MiB + WebKitWebProcess 170.6 MiB + WebKitNetworkProcess 35.2 MiB = **306.8 MiB**. The PRD target is ≤150 MiB, so it is **FAIL against the target** (the PRD calls it a target, not a guarantee). The earlier summed-RSS figure was 463 MiB.
-- **Cold start:** release binary, launch until the Overview's first IPC call runs `claude --version`, measured with a timestamping stand-in `claude` placed first on PATH and a fresh data dir per run. 6 runs: 307, 326, 321, 301, 320, 320 ms (median ~320 ms). That is **PASS against the ≤3 s target**, with a caveat: the OS page cache was warm, so a first launch after reboot was not measured.
+- **Performance (release build), 2026-12-06:**
+  - Setup: SHA `cb1384b`, CachyOS 7.3.6 x86_64, Wayland, 15 GiB RAM.
+  - Method: 5 consecutive runs. Each run used a fresh `XDG_DATA_HOME` and a timestamping stand-in `claude` first on PATH, so the real CLI was not run. No user interaction.
+  - **Startup** = process launch until the Overview's first IPC call (`list_providers` runs `claude --version`), which proves the window is loaded and IPC works. It does not measure first paint.
+  - **Idle memory** = PSS from `/proc/<pid>/smaps_rollup` 10 s after launch on the Overview page, summed over the app and all descendants.
+  - **Cache:** warm OS page cache (binary built and run just before). A cold-cache run needs `drop_caches`, which requires root, so it is **NOT RUN**.
+
+  | Run | Startup | PSS total | orkivo-desktop | WebKitWebProcess | WebKitNetworkProcess | Leftover processes after SIGTERM |
+  |---|---|---|---|---|---|---|
+  | 1 | 318 ms | 309 MiB | 101 | 173 | 35 | 0 |
+  | 2 | 317 ms | 309 MiB | 100 | 173 | 35 | 0 |
+  | 3 | 305 ms | 307 MiB | 101 | 170 | 35 | 0 |
+  | 4 | 305 ms | 306 MiB | 100 | 170 | 35 | 0 |
+  | 5 | 307 ms | 308 MiB | 101 | 172 | 35 | 0 |
+
+  - Startup: median 307 ms. **PASS** vs the ≤3 s target (warm cache only).
+  - Idle memory: median 308 MiB. **FAIL** vs the ≤150 MiB target. This is consistent with the 306.8 MiB baseline from 2026-12-05 (run on a different SHA with an 8 s sample). The PRD target is kept unchanged. WebKitWebProcess alone (about 170 MiB) is above the target.
 - No backpressure on PTY output (Tauri Channel is unbounded). Bytes are serialized as JSON number arrays (inefficient).
 - The session-map mutex is held during PTY writes. A child that never reads stdin could stall other session commands.
 - Unix cancel uses `kill(1)` via an argv array (marked `shortcut:` in code). Windows has no job-object tree kill.
@@ -107,40 +133,70 @@ CI includes macOS and Windows jobs, but a passing CI run will not substitute for
 | Critical / High | None found |
 | Medium | Unbounded PTY output channel (memory DoS from a noisy child). Phase 01 gate (bounded PTY output) |
 | Medium | Detection executes the first `claude`/`codex` found on PATH with `--version`. No identity validation (ADR 0003) |
+| Low | JS dialog title shows the page origin ("JavaScript - http://localhost:1420/"); replace `window.prompt` with an in-app dialog in Phase 02 |
 | Low | CSP `style-src 'unsafe-inline'` (xterm/UI inline styles). Scripts stay `'self'`-only |
 | Low | No Windows process-tree kill |
+| Info | RUSTSEC-2026-0543: `chrono` unmaintained, transitive via tauri-utils/serde_with, not compiled for any target |
 | Info | Retracted during the run: I briefly flagged shadcn's `cn` npm dependency as unrelated. It is shadcn-ui's own package (repo shadcn-ui/cn). Generated code restored unchanged |
 
 Controls verified: no generic shell/filesystem IPC; argv arrays only; input size and row/col bounds; workspace deletion never touches files (tested); only the `core:default` capability; no credential/config reads; no network calls from app code; no telemetry.
 
-## 9. Pending native UAT (human)
-On CachyOS, run `cd apps/desktop && npm run tauri dev`, then check:
-1. Window renders and sidebar navigation works.
-2. Dark/light toggle persists after restart.
-3. Overview shows Claude Code 2.1.337 and Codex 2.54.4 (or "Not found").
-4. Create, rename and remove a workspace. The folder contents stay unchanged, and the list survives a restart.
-5. Sessions → Start demo session: typing echoes, Unicode works, resizing the window changes the reported `stty size`, Cancel ends it with an exit status, typing `exit` exits with code 0.
-6. Quitting with a running session leaves no `sh` orphan (`pgrep -f "Orkivo PTY demo"`).
+## 9. Native UAT
 
-Repeat on Mac mini M2. Windows is pending (ConPTY work needed first).
+### Linux: automated UI UAT (2026-12-06)
+- **Build:** debug build of `cb1384b` (same code as the candidate), served by Vite dev.
+- **Setup:** fresh `XDG_DATA_HOME`, fresh `mktemp` test folder containing `keep.txt`.
+- **Method:** no new tools installed. WebKitGTK's built-in remote inspector (`WEBKIT_INSPECTOR_HTTP_SERVER`) was driven by a small Node script (Node's built-in `WebSocket`). It runs JS in the **real native webview**, so every action goes through the real Tauri IPC, the Rust backend, SQLite and a real PTY.
+- **Limits:** clicks and keystrokes are synthetic DOM events, and window size was changed via the terminal container's CSS plus a `resize` event (not an OS window resize). This is not a human visual check.
 
-## 10. Phase 00 acceptance criteria (ROADMAP exit gate, revised 2026-12-06)
-| Criterion | Status |
-|---|---|
-| Candidate SHA verified in CI | PASS for code at `4cc88d3` (run 47544572097, Linux/macOS/Windows). The final candidate SHA (after this report and the `ci.yml` change) needs one manual `workflow_dispatch` run |
-| Native Linux UAT | NOT RUN (human, §9) |
-| Native macOS UAT | NOT RUN (human, §9) |
-| Release-build memory | Measured: 306.8 MiB PSS. FAIL vs the 150 MiB target (§7) |
-| Release-build cold start | Measured: ~320 ms. PASS vs the 3 s target, warm cache (§7) |
-| Dependency audit status | npm audit PASS. cargo audit BLOCKED (not installed) |
-| Windows PTY / process-tree cleanup | Not implemented. Proposed as **deferred**: Windows is outside the alpha platform scope |
-| Spikes: IPC, SQLite, detection, PTY | PASS (automated, Linux; PTY also in macOS CI) |
+| # | Check | Status | Evidence |
+|---|---|---|---|
+| 1 | Overview shows providers | PASS | Claude Code `2.1.337 (Claude Code)` at `~/.local/bin/claude`; Codex `codex-cli 0.174.0` at `~/.local/npm-global/bin/codex` |
+| 2 | Theme toggle persists across restart | PASS | dark → light, `localStorage.theme = light`, still light after restart |
+| 3 | Workspace create | PASS | "UAT" listed with the test folder path |
+| 4 | Workspace rename | PASS (logic) | Renamed to "UAT renamed". `window.prompt` was stubbed, so the native dialog is not verified |
+| 5 | Workspace persists after app restart | PASS | "UAT renamed" listed after restart |
+| 6 | Remove keeps user files | PASS | List empty after Remove; `keep.txt` still exists with content `test` |
+| 7 | Terminal: Unicode input | PASS | Output `echo: héllo 日本 \| size: 35 119` |
+| 8 | Terminal: resize reaches the PTY | PASS | `stty size` changed 35 119 → 14 52 |
+| 9 | Terminal: Cancel | PASS | Status `Exited (code 1)`. portable-pty reports a signal kill as code 1, not the signal number |
+| 10 | Terminal: `exit` → exit code 0 | PASS | Status `Exited (code 0)` |
+| 11 | Quit via SIGTERM with a running demo session | PASS | Demo `sh` was running before; after SIGTERM, the app exited and `pgrep -f "[O]rkivo PTY demo"` was empty. Cleanup came from kernel SIGHUP on PTY close, **not** from Orkivo's exit handler |
+| 12 | Quit via a window close request with a running session | PASS | Run under XWayland (`GDK_BACKEND=x11`). Demo `sh` was running, then a real `WM_DELETE_WINDOW` (what the X button sends) went to the window via libX11/ctypes. The app exited normally, and `pgrep -f "[O]rkivo PTY demo"` was empty. This is the `RunEvent::Exit` path, but from outside it is not distinguishable whether the handler or kernel SIGHUP ended the child first |
+| 13a | Visual rendering and layout | PASS | Screenshots via XGetImage: Overview, Workspaces and Sessions render correctly in dark mode, text readable, no layout breakage |
+| 13b | Real OS window resize reaches the PTY | PASS | `XResizeWindow` 1200×780 → 900×560; `stty size` changed 35 119 → 23 80 |
+| 13c | Physical keyboard typing into the terminal | NOT RUN (human) | XTest input is not delivered under XWayland on this compositor (a click had no effect). Terminal input was only verified through synthetic DOM input events |
+| 14 | Native rename dialog (`window.prompt`) appears in WebKitGTK | PASS (appears) | Real `window.prompt` (not stubbed): WebKitGTK shows an in-webview dialog "New name" prefilled with the current name, with Cancel/OK. Typing into it and pressing OK: NOT RUN (no input injection). The rename logic itself passed in check 4. UX finding (low): the dialog title reads "JavaScript - http://localhost:1420/" |
 
-**Gate: not yet passable. It needs native UAT on Linux and macOS, a cargo audit result or your approved deferral, a CI run on the final SHA, and your decision on the memory target.**
+Remaining human-only (optional, low risk): type directly with the physical keyboard in the demo terminal, and type a new name into the rename dialog and press OK. Command: `cd apps/desktop && npm run tauri dev`.
 
-## 11. Recommended next steps (needs your approval)
-1. Run the §9 UAT on CachyOS and the Mac mini M2. Record the results here.
-2. Approve `cargo install cargo-audit` (or run it yourself) for the Rust advisory check.
-3. Decide whether the 150 MiB idle target stays (measured 306.8 MiB PSS) or gets revised.
-4. Optionally approve deferring Windows PTY/process-tree cleanup (ROADMAP allows this when Windows is outside alpha scope).
-5. Then authorize Phase 01 (Shared Core and Provider Engine). Its listed gates cover the open items here: bounded PTY output/backpressure, cross-session responsiveness (session-lock contention), and executable trust for detected CLIs.
+### macOS (Mac mini M2)
+**NOT RUN.** The Mac mini was not available (human decision 2026-12-06: record as NOT RUN). `cb1384b` is not on the remote, so use the `git archive` snapshot of `cb1384b` (transferred locally) or wait for an approved push. CI macOS results do not substitute for this.
+
+## 10. Phase 00 exit gate (ROADMAP, revised 2026-12-06)
+### Blockers for closing Phase 00
+| Criterion | Status | What closes it |
+|---|---|---|
+| Candidate SHA verified in CI | NOT RUN for `cb1384b` (last green: `ea35857`, run 47545896184) | Approved push + one `workflow_dispatch` run on the final SHA |
+| Native Linux UAT | PASS (checks 1–14 automated; real window close, OS resize and screenshots under XWayland). Physical keyboard input NOT RUN | Optional human keyboard check (§9) |
+| Native macOS UAT (Mac mini M2) | NOT RUN | Human runs §9 on the Mac mini |
+| Release-build memory measured | Measured; target **FAIL** (308 MiB vs 150 MiB). **Accepted for Phase 00 closure** (human decision 2026-12-06) | Target stays at 150 MiB. Investigation of WebView/app memory is required before Developer Alpha |
+| Release-build startup measured | PASS: 307 ms to first IPC, warm OS cache | First launch after reboot: optional, recorded separately, NOT RUN. No root or drop_caches used |
+| Dependency audit status | PASS: npm 0 vulnerabilities; cargo audit 0 vulnerabilities, 1 unmaintained warning (§5) | Done |
+
+### Deferrable (recorded, not Phase 00 blockers)
+- Windows PTY (ConPTY) and process-tree cleanup: **not validated**. **Deferred** (human decision 2026-12-06) while Windows is outside Developer Alpha scope. Windows stays in the CI matrix for the builds and tests that exist.
+- First-launch-after-reboot startup measurement (optional).
+- Memory reduction toward 150 MiB: investigation before Developer Alpha (not a Phase 00 blocker).
+- Placeholder icons, 500 kB bundle, `--version` timeout test, rename via `window.prompt`.
+
+### Required before any real agent runs (Phase 01 gates, not Phase 00)
+- Backpressure / bounded PTY output (Channel is currently unbounded).
+- No cross-session lock contention (the session-map mutex is held during writes).
+- Executable trust for detected `claude`/`codex` binaries (currently first-on-PATH, no identity check).
+
+**Gate status: NOT READY TO CLOSE.** Remaining: CI on the final SHA, and native macOS UAT (NOT RUN, Mac mini unavailable). ROADMAP requires native macOS UAT for the exit gate, so closing without it needs your explicit waiver or a later Mac mini run. On Linux, only the optional physical-keyboard check remains.
+
+## 11. Decisions needed from you
+1. macOS UAT is NOT RUN. Either waive it explicitly for Phase 00 closure, or keep the gate open until the Mac mini is available.
+2. Once the candidate is stable: approve the commit, the push, and one `workflow_dispatch` run with `platforms: all` on that SHA.
