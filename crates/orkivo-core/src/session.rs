@@ -78,6 +78,7 @@ struct Session {
     input: SyncSender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     child: Mutex<Box<dyn Child + Send + Sync>>,
+    #[cfg(unix)] // process-group signals are Unix-only
     pid: Option<u32>,
     flow: Mutex<Flow>,
     flow_cv: Condvar,
@@ -183,6 +184,7 @@ impl Supervisor {
             id: id.clone(),
             state: Mutex::new(SessionState::Running),
             input: in_tx,
+            #[cfg(unix)]
             pid: child.process_id(),
             master: Mutex::new(master),
             child: Mutex::new(child),
