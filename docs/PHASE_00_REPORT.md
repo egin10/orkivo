@@ -55,7 +55,7 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 | ORK-009 | Typed IPC spike | PASS (request/result) / event path: manual UAT pending | Rust `typed_ipc_request_result_and_error_contract` (Tauri mock runtime, real handlers) + Vitest mocked-IPC tests. The Channel event stream has no automated test |
 | ORK-010 | Provider detection | PASS | Fixture tests: found+version, missing, non-executable, version failure → unknown. Real machine: both CLIs found via `list_providers` |
 | ORK-011 | Interactive PTY spike | PASS (core, Linux) / UI terminal UAT pending | Tests: Unicode input/output, exit code 7, resize seen by `stty size`, cancel kills the background grandchild (no orphan), input validation |
-| ORK-012 | Lint/test/CI | PASS (local, `cb1384b`) / CI for candidate NOT RUN | Local gates pass at `cb1384b`. The latest green CI is run 47545896184 for `ea35857`. It does not cover `cb1384b` (§5) |
+| ORK-012 | Lint/test/CI | PASS | Local gates pass. Candidate `259ec87` is green in CI run 47549291567 on Linux, macOS and Windows (§5) |
 | ORK-013 | Native UAT | Linux PASS (automated; physical keyboard NOT RUN) · macOS NOT RUN | See §9 |
 
 ## 5. Test commands and results
@@ -85,6 +85,7 @@ CI history (each result applies **only** to its own SHA):
 | 47544572097 | `4cc88d3` | PASS | PASS | PASS |
 | 47545896184 | `ea35857` | PASS | PASS | PASS |
 | none | `cb1384b` | NOT RUN | NOT RUN | NOT RUN |
+| 47549291567 (`workflow_dispatch`, `platforms=all`) | `259ec87` (**candidate**) | PASS | PASS | PASS |
 
 `ea35857` → `cb1384b` changes: `ci.yml` triggers, five UI empty-state strings in `App.tsx`, and docs only. Rust code is unchanged. Local gates pass, but there is no CI evidence for `cb1384b` itself.
 
@@ -177,7 +178,7 @@ Remaining human-only (optional, low risk): type directly with the physical keybo
 ### Blockers for closing Phase 00
 | Criterion | Status | What closes it |
 |---|---|---|
-| Candidate SHA verified in CI | NOT RUN for `cb1384b` (last green: `ea35857`, run 47545896184) | Approved push + one `workflow_dispatch` run on the final SHA |
+| Candidate SHA verified in CI | **PASS**: `259ec87aa7662044a30a2d0b0bf4175551bf6750`, run 47549291567, Linux/macOS/Windows all PASS. Tested SHA equals the candidate | Done. Later commits that only touch docs (such as recording this result) are not re-run in CI |
 | Native Linux UAT | PASS (checks 1–14 automated; real window close, OS resize and screenshots under XWayland). Physical keyboard input NOT RUN | Optional human keyboard check (§9) |
 | Native macOS UAT (Mac mini M2) | NOT RUN | Human runs §9 on the Mac mini |
 | Release-build memory measured | Measured; target **FAIL** (308 MiB vs 150 MiB). **Accepted for Phase 00 closure** (human decision 2026-12-06) | Target stays at 150 MiB. Investigation of WebView/app memory is required before Developer Alpha |
@@ -195,8 +196,8 @@ Remaining human-only (optional, low risk): type directly with the physical keybo
 - No cross-session lock contention (the session-map mutex is held during writes).
 - Executable trust for detected `claude`/`codex` binaries (currently first-on-PATH, no identity check).
 
-**Gate status: NOT READY TO CLOSE.** Remaining: CI on the final SHA, and native macOS UAT (NOT RUN, Mac mini unavailable). ROADMAP requires native macOS UAT for the exit gate, so closing without it needs your explicit waiver or a later Mac mini run. On Linux, only the optional physical-keyboard check remains.
+**Gate status: NOT READY TO CLOSE.** Remaining: native macOS UAT (NOT RUN, Mac mini unavailable). ROADMAP requires native macOS UAT for the exit gate, so closing without it needs your explicit waiver or a later Mac mini run. On Linux, only the optional physical-keyboard check remains.
 
 ## 11. Decisions needed from you
 1. macOS UAT is NOT RUN. Either waive it explicitly for Phase 00 closure, or keep the gate open until the Mac mini is available.
-2. Once the candidate is stable: approve the commit, the push, and one `workflow_dispatch` run with `platforms: all` on that SHA.
+2. Authorize Phase 01 (Shared Core and Provider Engine) once the gate is closed.
