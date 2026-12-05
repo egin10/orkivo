@@ -1,7 +1,7 @@
 # Orkivo — Phase 00 / Sprint 01 Report
 
 Date: 2026-12-05 · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
-Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). No commit, push or remote changes. The directory is not a git repository; `git init` was not run because it needs your approval.
+Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). After human approval, the repo was initialized and pushed to `github.com/egin10/orkivo` (private) on 2026-12-05.
 
 ## 1. Implementation summary
 - Cargo workspace with `crates/orkivo-core`, which has no Tauri dependency (`cargo tree` confirms), and `apps/desktop/src-tauri`.
@@ -46,7 +46,7 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 |---|---|---|---|
 | ORK-001 | Review PRD and scope | PASS (agent side) / human approval pending | All docs read; out-of-scope list respected (no cloud/mobile/billing/marketplace/orchestration) |
 | ORK-002 | Review architecture/stack | PASS | ADRs 0001–0004; versions checked against npm/crates.io on 2026-12-05 |
-| ORK-003 | Initialize repository | PASS, with a note | Existing files preserved (only README edited). Scaffold generated in a temp dir and merged. `git init` NOT RUN (awaiting approval) |
+| ORK-003 | Initialize repository | PASS | Existing files preserved (only README edited). Scaffold generated in a temp dir and merged. Repo initialized and pushed after approval |
 | ORK-004 | Scaffold Tauri React TS | PASS | `npm run tauri build -- --no-bundle` built; the release binary launched and stayed up with WebKit processes; DB created and migrated |
 | ORK-005 | Tailwind/shadcn | PASS | `npm run build` passes; shadcn primitives built on @base-ui/react |
 | ORK-006 | Minimal app shell | PASS (automated) / visual UAT pending | Sidebar, empty states, theme toggle; Vitest checks there are no fake metrics |
@@ -55,7 +55,7 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 | ORK-009 | Typed IPC spike | PASS (request/result) / event path: manual UAT pending | Rust `typed_ipc_request_result_and_error_contract` (Tauri mock runtime, real handlers) + Vitest mocked-IPC tests. The Channel event stream has no automated test |
 | ORK-010 | Provider detection | PASS | Fixture tests: found+version, missing, non-executable, version failure → unknown. Real machine: both CLIs found via `list_providers` |
 | ORK-011 | Interactive PTY spike | PASS (core, Linux) / UI terminal UAT pending | Tests: Unicode input/output, exit code 7, resize seen by `stty size`, cancel kills the background grandchild (no orphan), input validation |
-| ORK-012 | Lint/test/CI | PASS locally / CI NOT RUN | All local gates pass. The workflow has never run (no remote, no push authorized) |
+| ORK-012 | Lint/test/CI | PASS | Local gates pass; CI run 47544572097 green on Linux, macOS, Windows after two Windows fixes (§5) |
 | ORK-013 | Native UAT | NOT RUN (human) | See §9 |
 
 ## 5. Test commands and results (Linux x86_64, 2026-12-05)
@@ -71,7 +71,10 @@ Generated, not source: `target/`, `apps/desktop/node_modules/`, `apps/desktop/di
 | `npm run build` | PASS (warning: JS chunk > 500 kB, mostly xterm) |
 | `npm run tauri build -- --no-bundle` | PASS (release, 2m46s) |
 | Launch smoke (release binary, isolated `XDG_DATA_HOME`) | PASS: process up after 6 s, `_sqlx_migrations` version 1 applied |
-| `cargo audit` | NOT RUN: cargo-audit is not installed (global install needs approval) |
+| `cargo audit` | BLOCKED: installing cargo-audit was denied by the agent permission guard. Human can run `cargo install cargo-audit --locked` |
+| GitHub CI run 47542598086 (commit 064fb25) | ubuntu-24.04 PASS · macos-15 PASS · windows-2025 FAIL (clippy: `SessionEvent`, `next_session_id`, `pty` import unused on non-Unix) |
+| GitHub CI run 47543397222 (commit 8ee145a) | ubuntu PASS · macos PASS · windows FAIL (IPC test used `tauri://localhost`; Windows origin is `http://tauri.localhost`) |
+| GitHub CI run 47544572097 (commit 4cc88d3) | **ubuntu-24.04 PASS · macos-15 PASS · windows-2025 PASS** |
 | Installer bundles (deb/rpm/AppImage) | NOT RUN: out of Phase 00 scope |
 
 Provider tests use fake shell-script CLIs. No paid inference and no credential access. The IPC smoke test calls the real `claude --version` / `codex --version` if they are installed.
@@ -80,14 +83,14 @@ Provider tests use fake shell-script CLIs. No paid inference and no credential a
 | Platform | Build | Tests | Native UAT |
 |---|---|---|---|
 | Linux x86_64 (CachyOS) | PASS | PASS | NOT RUN (interactive check by human) |
-| macOS ARM64 (Mac mini M2) | NOT RUN | NOT RUN | NOT RUN |
-| Windows x64 | NOT RUN | NOT RUN | NOT RUN. PTY demo intentionally returns an error on non-Unix; ConPTY untested |
+| macOS ARM64 (Mac mini M2) | CI PASS (macos-15 runner, Apple silicon) | CI PASS (PTY tests included) | NOT RUN |
+| Windows x64 | CI PASS (windows-2025) | CI PASS (storage + IPC tests; PTY tests are Unix-only, so not run) | NOT RUN. PTY demo intentionally returns an error on non-Unix; ConPTY untested |
 | macOS Intel | NOT RUN | NOT RUN | NOT RUN |
 
 CI includes macOS and Windows jobs, but a passing CI run will not substitute for native UAT. PTY tests are `cfg(unix)` and do not run on Windows.
 
 ## 7. Known issues and limitations
-- **Memory:** app + WebKit child processes measured 463 MiB summed RSS (about 6 s after launch). The PRD target is ≤150 MiB. Summed RSS double-counts shared pages, so this needs a PSS-based measurement (`smem`) before any conclusion. Currently **not demonstrated**. Cold start was not timed.
+- **Memory:** 8 s after launch, idle, Overview page. PSS from `/proc/<pid>/smaps_rollup`, summed over the app and its children: orkivo-desktop 101.0 MiB + WebKitWebProcess 170.6 MiB + WebKitNetworkProcess 35.2 MiB = **306.8 MiB**. The PRD target is ≤150 MiB, so it is **FAIL against the target** (the PRD calls it a target, not a guarantee). The earlier summed-RSS figure was 463 MiB. Cold start was not timed.
 - No backpressure on PTY output (Tauri Channel is unbounded). Bytes are serialized as JSON number arrays (inefficient).
 - The session-map mutex is held during PTY writes. A child that never reads stdin could stall other session commands.
 - Unix cancel uses `kill(1)` via an argv array (marked `shortcut:` in code). Windows has no job-object tree kill.
@@ -127,14 +130,13 @@ Repeat on Mac mini M2. Windows is pending (ConPTY work needed first).
 | SQLite | PASS |
 | Provider detection | PASS |
 | Real PTY spike | PASS on Linux (automated). UI path pending UAT |
-| CI | PASS locally. GitHub run NOT RUN |
+| CI | PASS (run 47544572097, all three OS) |
 | Documented OS results | Linux done. macOS/Windows NOT RUN |
 
 **Gate: not yet passable. It needs human native UAT (§9) on Linux and macOS, plus your decisions below.**
 
 ## 11. Recommended next steps (needs your approval)
 1. Run the §9 UAT on CachyOS and the Mac mini M2. Record the results here.
-2. Approve `git init` + first commit, and optionally a remote, so CI can run.
-3. Approve `cargo install cargo-audit` (or run it yourself) for the Rust advisory check.
-4. Decide on a memory measurement method (PSS) for the 150 MiB target.
-5. Then authorize Phase 01, starting with CORE-04 (PTY supervisor with bounded buffering and backpressure, Windows job objects) and CORE-02 (provider capability contract with executable identity checks).
+2. Approve `cargo install cargo-audit` (or run it yourself) for the Rust advisory check.
+3. Decide whether the 150 MiB idle target stays (measured 306.8 MiB PSS) or gets revised, and whether reducing memory is Phase 01 work.
+4. Then authorize Phase 01, starting with CORE-04 (PTY supervisor with bounded buffering and backpressure, Windows job objects) and CORE-02 (provider capability contract with executable identity checks).
