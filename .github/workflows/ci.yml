@@ -1,15 +1,33 @@
 name: CI
+# Saves Actions minutes: no CI on plain pushes (run local gates instead, see README).
+# Full matrix only on PRs to main or manual runs; docs-only changes are skipped.
 on:
-  push:
   pull_request:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Which OS to run"
+        type: choice
+        options: [all, linux, macos, windows]
+        default: all
 permissions:
   contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: >-
+          ${{ fromJSON(
+            (inputs.platforms == 'linux' && '["ubuntu-24.04"]') ||
+            (inputs.platforms == 'macos' && '["macos-15"]') ||
+            (inputs.platforms == 'windows' && '["windows-2025"]') ||
+            '["ubuntu-24.04", "macos-15", "windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -8,7 +8,7 @@ Status: Accepted for Phase 00 (pending human review) · Date: 2026-12-05
 - IPC exposes **no generic command execution**. The only PTY program is a fixed, harmless `sh` read/echo loop (`start_demo_session`). The UI cannot choose argv or cwd. Input is capped at 64 KiB per call.
 - Output is streamed over a Tauri `Channel` as `{kind:"output", seq, data:number[]}` (raw bytes, so multibyte UTF-8 split across chunks stays intact) and ends with `{kind:"exit", code}`.
 - Errors cross IPC as `{code, message}` with stable codes `INVALID_INPUT | NOT_FOUND | STORAGE | IO`.
-- On app exit all sessions are cancelled (MVP policy; confirmation dialog deferred).
+- On app exit all sessions are cancelled (alpha policy; confirmation dialog deferred).
 - Capabilities: only `core:default`. The CSP restricts scripts to `'self'`. Styles allow `'unsafe-inline'` because xterm.js and the UI primitives set inline styles. xterm link handling is not enabled.
 
 ## Known limits (Phase 01)

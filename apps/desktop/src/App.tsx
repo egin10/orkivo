@@ -20,11 +20,11 @@ const SECTIONS = [
 type Section = (typeof SECTIONS)[number];
 
 const PLANNED: Partial<Record<Section, string>> = {
-  "AI Agents": "Agent profiles arrive in Phase 03.",
-  Usage: "Local usage metrics arrive in Phase 03. No data is shown until a supported source exists.",
-  "MCP Tools": "Curated MCP management arrives in Phase 03.",
-  Skills: "Curated skills arrive in Phase 03.",
-  Settings: "Settings arrive in Phase 02. Theme can be toggled from the sidebar.",
+  "AI Agents": "Agent profiles are planned for Phase 05.",
+  Usage: "Local usage metrics are planned for Phase 05. No data is shown until a supported source exists.",
+  "MCP Tools": "Curated MCP management is planned for Phase 05.",
+  Skills: "Curated skills are planned for Phase 05.",
+  Settings: "More settings arrive in a later phase. Theme can be toggled from the sidebar.",
 };
 
 function useTheme() {

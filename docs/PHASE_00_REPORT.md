@@ -90,12 +90,13 @@ Provider tests use fake shell-script CLIs. No paid inference and no credential a
 CI includes macOS and Windows jobs, but a passing CI run will not substitute for native UAT. PTY tests are `cfg(unix)` and do not run on Windows.
 
 ## 7. Known issues and limitations
-- **Memory:** 8 s after launch, idle, Overview page. PSS from `/proc/<pid>/smaps_rollup`, summed over the app and its children: orkivo-desktop 101.0 MiB + WebKitWebProcess 170.6 MiB + WebKitNetworkProcess 35.2 MiB = **306.8 MiB**. The PRD target is ≤150 MiB, so it is **FAIL against the target** (the PRD calls it a target, not a guarantee). The earlier summed-RSS figure was 463 MiB. Cold start was not timed.
+- **Memory:** 8 s after launch, idle, Overview page. PSS from `/proc/<pid>/smaps_rollup`, summed over the app and its children: orkivo-desktop 101.0 MiB + WebKitWebProcess 170.6 MiB + WebKitNetworkProcess 35.2 MiB = **306.8 MiB**. The PRD target is ≤150 MiB, so it is **FAIL against the target** (the PRD calls it a target, not a guarantee). The earlier summed-RSS figure was 463 MiB.
+- **Cold start:** release binary, launch until the Overview's first IPC call runs `claude --version`, measured with a timestamping stand-in `claude` placed first on PATH and a fresh data dir per run. 6 runs: 307, 326, 321, 301, 320, 320 ms (median ~320 ms). That is **PASS against the ≤3 s target**, with a caveat: the OS page cache was warm, so a first launch after reboot was not measured.
 - No backpressure on PTY output (Tauri Channel is unbounded). Bytes are serialized as JSON number arrays (inefficient).
 - The session-map mutex is held during PTY writes. A child that never reads stdin could stall other session commands.
 - Unix cancel uses `kill(1)` via an argv array (marked `shortcut:` in code). Windows has no job-object tree kill.
 - Rename uses `window.prompt`. Behaviour in WebKitGTK/WKWebView is unverified.
-- The workspace folder path is a text field. No native folder picker yet (it would need a dialog plugin, Phase 02).
+- The workspace folder path is a text field. No native folder picker yet (it would need a dialog plugin; Phase 02 Developer Alpha).
 - No tracing/logging yet. Errors return core messages; storage errors may include SQLite text (no secrets are stored).
 - Placeholder Tauri icons. The frontend bundle is 500+ kB.
 - `--version` timeout path (5 s kill) has no automated test.
@@ -104,7 +105,7 @@ CI includes macOS and Windows jobs, but a passing CI run will not substitute for
 | Severity | Finding |
 |---|---|
 | Critical / High | None found |
-| Medium | Unbounded PTY output channel (memory DoS from a noisy child). Phase 01 CORE-04 |
+| Medium | Unbounded PTY output channel (memory DoS from a noisy child). Phase 01 gate (bounded PTY output) |
 | Medium | Detection executes the first `claude`/`codex` found on PATH with `--version`. No identity validation (ADR 0003) |
 | Low | CSP `style-src 'unsafe-inline'` (xterm/UI inline styles). Scripts stay `'self'`-only |
 | Low | No Windows process-tree kill |
@@ -123,20 +124,23 @@ On CachyOS, run `cd apps/desktop && npm run tauri dev`, then check:
 
 Repeat on Mac mini M2. Windows is pending (ConPTY work needed first).
 
-## 10. Phase 00 acceptance criteria (ROADMAP exit gate)
+## 10. Phase 00 acceptance criteria (ROADMAP exit gate, revised 2026-12-06)
 | Criterion | Status |
 |---|---|
-| Tauri IPC | PASS (request/result automated). Event stream: native UAT pending |
-| SQLite | PASS |
-| Provider detection | PASS |
-| Real PTY spike | PASS on Linux (automated). UI path pending UAT |
-| CI | PASS (run 47544572097, all three OS) |
-| Documented OS results | Linux done. macOS/Windows NOT RUN |
+| Candidate SHA verified in CI | PASS for code at `4cc88d3` (run 47544572097, Linux/macOS/Windows). The final candidate SHA (after this report and the `ci.yml` change) needs one manual `workflow_dispatch` run |
+| Native Linux UAT | NOT RUN (human, §9) |
+| Native macOS UAT | NOT RUN (human, §9) |
+| Release-build memory | Measured: 306.8 MiB PSS. FAIL vs the 150 MiB target (§7) |
+| Release-build cold start | Measured: ~320 ms. PASS vs the 3 s target, warm cache (§7) |
+| Dependency audit status | npm audit PASS. cargo audit BLOCKED (not installed) |
+| Windows PTY / process-tree cleanup | Not implemented. Proposed as **deferred**: Windows is outside the alpha platform scope |
+| Spikes: IPC, SQLite, detection, PTY | PASS (automated, Linux; PTY also in macOS CI) |
 
-**Gate: not yet passable. It needs human native UAT (§9) on Linux and macOS, plus your decisions below.**
+**Gate: not yet passable. It needs native UAT on Linux and macOS, a cargo audit result or your approved deferral, a CI run on the final SHA, and your decision on the memory target.**
 
 ## 11. Recommended next steps (needs your approval)
 1. Run the §9 UAT on CachyOS and the Mac mini M2. Record the results here.
 2. Approve `cargo install cargo-audit` (or run it yourself) for the Rust advisory check.
-3. Decide whether the 150 MiB idle target stays (measured 306.8 MiB PSS) or gets revised, and whether reducing memory is Phase 01 work.
-4. Then authorize Phase 01, starting with CORE-04 (PTY supervisor with bounded buffering and backpressure, Windows job objects) and CORE-02 (provider capability contract with executable identity checks).
+3. Decide whether the 150 MiB idle target stays (measured 306.8 MiB PSS) or gets revised.
+4. Optionally approve deferring Windows PTY/process-tree cleanup (ROADMAP allows this when Windows is outside alpha scope).
+5. Then authorize Phase 01 (Shared Core and Provider Engine). Its listed gates cover the open items here: bounded PTY output/backpressure, cross-session responsiveness (session-lock contention), and executable trust for detected CLIs.
