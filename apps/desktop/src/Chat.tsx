@@ -291,6 +291,7 @@ export function Chat({ visible, simple = false }: { visible: boolean; simple?: b
                 <span>
                   {profiles.find((p) => p.id === active.profile)?.name ?? "No agent"} · {simple ? "Claude" : `Anthropic API · ${active.model}`} · history is stored only on this computer
                 </span>
+                <span>{usageSummary(messages)}</span>
                 <Button variant="outline" size="sm" className="ml-auto" disabled={running || opening || !messages.length} onClick={() => save(null)}>
                   <Download aria-hidden /> Save conversation as Markdown
                 </Button>
@@ -430,6 +431,9 @@ function Message({ m, model, onReview, onSelectAgain, onSave, running }: {
         <p className="text-sm whitespace-pre-wrap break-words">{m.text}</p>
       )}
       {m.error && <p className="mt-1 text-sm text-destructive">{m.state === "FAILED" ? providerHint(m.error) : m.error}</p>}
+      {m.role === "assistant" && !streaming && (
+        <p className="mt-1 text-xs text-muted-foreground">{replyUsage(m)}</p>
+      )}
       {m.role === "assistant" && (m.state === "COMPLETE" || m.state === "CANCELLED") && m.text && (
         <Button variant="ghost" size="sm" className="mt-1" disabled={running} onClick={() => onSave(m.id)}>
           <Download aria-hidden /> Save as Markdown
@@ -437,4 +441,24 @@ function Message({ m, model, onReview, onSelectAgain, onSave, running }: {
       )}
     </li>
   );
+}
+
+type Usage = { role: string; state: string; inputTokens: number | null; outputTokens: number | null };
+const n = (v: number) => v.toLocaleString("en-US");
+
+/** Tokens as reported by the API for one reply; never estimated. */
+export function replyUsage(m: Usage): string {
+  if (m.inputTokens == null && m.outputTokens == null) return "Tokens: not reported";
+  return `Tokens: ${m.inputTokens == null ? "?" : n(m.inputTokens)} in · ${m.outputTokens == null ? "?" : n(m.outputTokens)} out`;
+}
+
+/** Totals over this conversation's finished replies, with the source and what is not covered. */
+export function usageSummary(messages: Usage[]): string {
+  const replies = messages.filter((m) => m.role === "assistant" && m.state !== "STREAMING");
+  if (!replies.length) return "";
+  const input = replies.reduce((a, m) => a + (m.inputTokens ?? 0), 0);
+  const output = replies.reduce((a, m) => a + (m.outputTokens ?? 0), 0);
+  const missing = replies.filter((m) => m.inputTokens == null || m.outputTokens == null).length;
+  const gap = missing ? `; ${missing} of ${replies.length} replies not reported` : "";
+  return `Tokens in this conversation: ${n(input)} in · ${n(output)} out, as reported by the Anthropic API${gap}. Not a bill.`;
 }

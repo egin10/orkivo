@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { Channel } from "@tauri-apps/api/core";
-import { Chat } from "./Chat";
+import { Chat, replyUsage, usageSummary } from "./Chat";
 import type { ChatMessage, Conversation, TurnEvent } from "./ipc";
 
 const ws = { id: "w1", name: "Notes", rootPath: null, category: null, createdAt: "", updatedAt: "" };
@@ -205,4 +205,15 @@ test("a working key shows its confirmation until a conversation starts", async (
   expect(await screen.findByText(/The key works/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: /New conversation/ }));
   await waitFor(() => expect(screen.queryByLabelText("Anthropic API key")).toBeNull());
+});
+
+test("usage shows reported tokens, marks gaps and is not a bill", () => {
+  const done = { role: "assistant", state: "COMPLETE", inputTokens: 1200, outputTokens: 5 };
+  const failed = { role: "assistant", state: "FAILED", inputTokens: null, outputTokens: null };
+  expect(replyUsage(done)).toBe("Tokens: 1,200 in · 5 out");
+  expect(replyUsage(failed)).toBe("Tokens: not reported");
+  expect(usageSummary([{ role: "user", state: "COMPLETE", inputTokens: null, outputTokens: null }])).toBe("");
+  expect(usageSummary([done, failed, { ...done, state: "STREAMING" }])).toBe(
+    "Tokens in this conversation: 1,200 in · 5 out, as reported by the Anthropic API; 1 of 2 replies not reported. Not a bill.",
+  );
 });
