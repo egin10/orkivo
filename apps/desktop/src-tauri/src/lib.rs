@@ -5,12 +5,13 @@ use orkivo_core::chat::{
     self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
     Profile, TurnEvent, Turns,
 };
-use orkivo_core::host::{self, Host, HostIdentity, PairingCode};
+use orkivo_core::host::{self, Host, HostIdentity, PairingCode, RemoteEvent, RemoteSession};
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
 use orkivo_core::secrets::{HOST_IDENTITY, OsKeyring, OsSecret, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
 use orkivo_core::storage::{
-    AuditEntry, ConnectionProfile, HostDevice, NewWorkspace, SessionRecord, Store, Workspace,
+    AuditEntry, ConnectionProfile, HostDevice, NewWorkspace, RemoteHost, SessionRecord, Store,
+    Workspace,
 };
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
 use serde::Serialize;
@@ -42,6 +43,18 @@ type Api = Arc<anthropic::Client>;
 struct HostSecrets(Arc<dyn SecretStore>);
 /// The running Host, if the user turned it on. Off at every app start.
 type HostSlot = tauri::async_runtime::Mutex<Option<Host>>;
+/// The one remote session this window is watching (client side).
+type RemoteWatch = std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>;
+
+fn remote_key(host_id: &str) -> Secrets {
+    Arc::new(OsSecret(format!("remote-host-{host_id}")))
+}
+
+fn parse_addr(address: &str) -> orkivo_core::Result<std::net::SocketAddr> {
+    address.trim().parse().map_err(|_| {
+        orkivo_core::Error::InvalidInput("enter an address and port, like 100.64.0.1:47300".into())
+    })
+}
 
 /// Output is sent as a raw frame `[seq: u64 LE][bytes]` (ArrayBuffer in JS, no JSON number
 /// arrays); state and exit events are JSON.
@@ -88,7 +101,7 @@ fn channel_sink(ch: Channel<InvokeResponseBody>) -> Sink {
     })
 }
 
-fn json(ev: JsonEvent) -> InvokeResponseBody {
+fn json(ev: impl Serialize) -> InvokeResponseBody {
     InvokeResponseBody::Json(serde_json::to_string(&ev).unwrap_or_default())
 }
 
@@ -418,7 +431,11 @@ async fn delete_all_data(
     if !sup.active_ids().is_empty() || !turns.is_idle() {
         return Err(orkivo_core::Error::Busy.into());
     }
+    let remotes = store.list_remote_hosts().await?;
     store.delete_all().await?;
+    for r in remotes {
+        secrets_call(&remote_key(&r.id), |s| s.delete()).await?;
+    }
     if let Some(h) = host_slot.lock().await.take() {
         h.stop();
     }
@@ -449,6 +466,7 @@ async fn host_status(store: State<'_, Store>, slot: State<'_, HostSlot>) -> R<Ho
 #[tauri::command]
 async fn host_start(
     store: State<'_, Store>,
+    sup: State<'_, Sup>,
     slot: State<'_, HostSlot>,
     host_secrets: State<'_, HostSecrets>,
     address: String,
@@ -471,7 +489,7 @@ async fn host_start(
         }
     })
     .await?;
-    let h = Host::start(addr, id, store.inner().clone()).await?;
+    let h = Host::start(addr, id, store.inner().clone(), sup.inner().clone()).await?;
     store
         .audit("host_started", None, Some(&h.local_addr().to_string()))
         .await?;
@@ -489,6 +507,141 @@ async fn host_stop(store: State<'_, Store>, slot: State<'_, HostSlot>) -> R<()> 
             .await?;
     }
     Ok(())
+}
+
+/// Shares a running session with paired devices, or stops sharing it (ends remote views).
+#[tauri::command]
+async fn set_session_shared(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    id: String,
+    shared: bool,
+) -> R<()> {
+    sup.set_shared(&id, shared)?;
+    let event = if shared { "shared" } else { "unshared" };
+    store.audit(event, None, None).await?;
+    Ok(())
+}
+
+#[tauri::command]
+fn shared_sessions(sup: State<'_, Sup>) -> Vec<String> {
+    sup.shared_ids()
+}
+
+/// Client side: pairs this device with a Host using the code and fingerprint shown there.
+#[tauri::command]
+async fn remote_pair(
+    store: State<'_, Store>,
+    address: String,
+    fingerprint: String,
+    code: String,
+    name: String,
+) -> R<RemoteHost> {
+    let addr = parse_addr(&address)?;
+    let fingerprint = fingerprint.trim().replace(':', "").to_ascii_lowercase();
+    if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(orkivo_core::Error::InvalidInput(
+            "the fingerprint is the 64 characters shown on the Host".into(),
+        )
+        .into());
+    }
+    let (device_id, key) = host::pair(addr, &fingerprint, &code, &name).await?;
+    let rec = store
+        .insert_remote_host(&addr.to_string(), &fingerprint, &device_id)
+        .await?;
+    if let Err(e) = secrets_call(&remote_key(&rec.id), move |s| s.set(&key)).await {
+        let _ = store.delete_remote_host(&rec.id).await;
+        return Err(e);
+    }
+    Ok(rec)
+}
+
+#[tauri::command]
+async fn remote_hosts(store: State<'_, Store>) -> R<Vec<RemoteHost>> {
+    Ok(store.list_remote_hosts().await?)
+}
+
+#[tauri::command]
+async fn remote_forget(store: State<'_, Store>, id: String) -> R<()> {
+    store.get_remote_host(&id).await?;
+    secrets_call(&remote_key(&id), |s| s.delete()).await?;
+    Ok(store.delete_remote_host(&id).await?)
+}
+
+/// The paired Host's address, fingerprint and this device's key.
+async fn remote_creds(store: &Store, id: &str) -> R<(std::net::SocketAddr, String, String)> {
+    let rec = store.get_remote_host(id).await?;
+    let key = secrets_call(&remote_key(id), |s| s.get())
+        .await?
+        .ok_or_else(|| {
+            orkivo_core::Error::InvalidInput("this device's key is missing; pair it again".into())
+        })?;
+    Ok((parse_addr(&rec.address)?, rec.fingerprint, key))
+}
+
+#[tauri::command]
+async fn remote_sessions(store: State<'_, Store>, id: String) -> R<Vec<RemoteSession>> {
+    let (addr, fp, key) = remote_creds(&store, &id).await?;
+    Ok(host::remote_list(addr, &fp, &key).await?)
+}
+
+#[derive(Serialize)]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
+enum RemoteJson {
+    Lagged,
+    Ended { exit_code: Option<i64> },
+}
+
+/// Read-only: output arrives as raw bytes, `lagged` and `ended` as JSON. Replaces any earlier
+/// watch in this window.
+#[tauri::command]
+async fn remote_watch(
+    store: State<'_, Store>,
+    watch: State<'_, RemoteWatch>,
+    id: String,
+    session: String,
+    on_event: Channel<InvokeResponseBody>,
+) -> R<()> {
+    let (addr, fp, key) = remote_creds(&store, &id).await?;
+    let mut stream = host::remote_watch(addr, &fp, &key, &session).await?;
+    let task = tauri::async_runtime::spawn(async move {
+        let mut ended = false;
+        while let Some(e) = stream.next().await {
+            let ok = match e {
+                RemoteEvent::Output(b) => on_event.send(InvokeResponseBody::Raw(b)).is_ok(),
+                RemoteEvent::Lagged => on_event.send(json(RemoteJson::Lagged)).is_ok(),
+                RemoteEvent::Ended { exit_code } => {
+                    ended = true;
+                    let _ = on_event.send(json(RemoteJson::Ended { exit_code }));
+                    break;
+                }
+                RemoteEvent::Sessions(_) => true,
+            };
+            if !ok {
+                break;
+            }
+        }
+        if !ended {
+            // Connection lost or the Host stopped.
+            let _ = on_event.send(json(RemoteJson::Ended { exit_code: None }));
+        }
+        stream.close().await;
+    });
+    if let Some(old) = watch.lock().unwrap().replace(task) {
+        old.abort();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn remote_unwatch(watch: State<'_, RemoteWatch>) {
+    if let Some(t) = watch.lock().unwrap().take() {
+        t.abort();
+    }
 }
 
 /// Newest first; never contains session output, keys or codes.
@@ -662,6 +815,14 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         host_pairing_code,
         host_revoke,
         host_audit,
+        set_session_shared,
+        shared_sessions,
+        remote_pair,
+        remote_hosts,
+        remote_forget,
+        remote_sessions,
+        remote_watch,
+        remote_unwatch,
         send_message,
         cancel_turn
     ])
@@ -691,8 +852,9 @@ pub fn run() {
             app.manage(store);
             app.manage(sup);
             app.manage::<Secrets>(Arc::new(OsKeyring));
-            app.manage(HostSecrets(Arc::new(OsSecret(HOST_IDENTITY))));
+            app.manage(HostSecrets(Arc::new(OsSecret(HOST_IDENTITY.into()))));
             app.manage(HostSlot::default());
+            app.manage(RemoteWatch::default());
             app.manage::<Api>(Arc::new(anthropic::Client::new(&api_base_url())?));
             app.manage(Turns::default());
             Ok(())
@@ -783,6 +945,7 @@ mod tests {
                 orkivo_core::secrets::MemoryStore::default(),
             )))
             .manage(HostSlot::default())
+            .manage(RemoteWatch::default())
             .manage::<Api>(Arc::new(
                 anthropic::Client::new("http://127.0.0.1:9").unwrap(),
             ))
@@ -899,6 +1062,28 @@ mod tests {
         assert_eq!(
             invoke(&wv, "host_audit", none.clone()).unwrap(),
             serde_json::json!([])
+        );
+        let err = invoke(
+            &wv,
+            "set_session_shared",
+            serde_json::json!({"id": "nope", "shared": true}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "NOT_FOUND");
+        assert_eq!(
+            invoke(&wv, "shared_sessions", none.clone()).unwrap(),
+            serde_json::json!([])
+        );
+        assert_eq!(
+            invoke(&wv, "remote_hosts", none.clone()).unwrap(),
+            serde_json::json!([])
+        );
+        let err = invoke(&wv, "remote_forget", serde_json::json!({"id": "nope"})).unwrap_err();
+        assert_eq!(err["code"], "NOT_FOUND");
+        let bad = serde_json::json!({"address": "100.64.0.1:47300", "fingerprint": "abc", "code": "X", "name": "Me"});
+        assert_eq!(
+            invoke(&wv, "remote_pair", bad).unwrap_err()["code"],
+            "INVALID_INPUT"
         );
 
         assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);

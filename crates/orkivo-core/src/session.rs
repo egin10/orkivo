@@ -70,6 +70,11 @@ struct Flow {
     scrollback: VecDeque<u8>,
     /// Set once the child exited: drain remaining (bounded) output without waiting for acks.
     draining: bool,
+    /// Visible to paired Host devices (ADR 0009). Off by default; gone with the session.
+    shared: bool,
+    /// Remote viewers. They never count towards the ack window, so their sinks must not
+    /// block (drop output instead).
+    watchers: Vec<(u64, Sink)>,
 }
 
 struct Session {
@@ -194,6 +199,8 @@ impl Supervisor {
                 sink,
                 scrollback: VecDeque::new(),
                 draining: false,
+                shared: false,
+                watchers: Vec::new(),
             }),
             flow_cv: Condvar::new(),
             done: Mutex::new(false),
@@ -255,12 +262,19 @@ impl Supervisor {
 
         let exit_code = Some(i64::from(status.exit_code()));
         self.transition(s, SessionState::Exited, exit_code);
-        let sink = s.flow.lock().unwrap().sink.clone();
-        sink(SessionEvent::Exit {
+        let (sink, watchers) = {
+            let mut f = s.flow.lock().unwrap();
+            (f.sink.clone(), std::mem::take(&mut f.watchers))
+        };
+        let exit = SessionEvent::Exit {
             state: *s.state.lock().unwrap(),
             exit_code,
             signal: status.signal().map(str::to_owned),
-        });
+        };
+        for (_, w) in watchers {
+            w(exit.clone());
+        }
+        sink(exit);
         self.sessions.lock().unwrap().remove(&s.id);
         *s.done.lock().unwrap() = true;
         s.done_cv.notify_all();
@@ -308,6 +322,51 @@ impl Supervisor {
         f.acked = f.sent;
         s.flow_cv.notify_all();
         Ok((f.sent, f.scrollback.iter().copied().collect()))
+    }
+
+    /// Shares a running session with paired Host devices, or stops sharing it. Unsharing
+    /// drops every remote viewer at once.
+    pub fn set_shared(&self, id: &str, shared: bool) -> Result<()> {
+        let s = self.get(id)?;
+        let mut f = s.flow.lock().unwrap();
+        f.shared = shared;
+        if !shared {
+            f.watchers.clear();
+        }
+        Ok(())
+    }
+
+    pub fn shared_ids(&self) -> Vec<String> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .values()
+            .filter(|s| s.flow.lock().unwrap().shared)
+            .map(|s| s.id.clone())
+            .collect()
+    }
+
+    /// Adds a remote viewer to a shared session. Returns its id and the scrollback so far;
+    /// the scrollback and later output never overlap. Unshared sessions look like missing ones.
+    pub fn watch(&self, id: &str, sink: Sink) -> Result<(u64, Vec<u8>)> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let s = self.get(id)?;
+        let mut f = s.flow.lock().unwrap();
+        if !f.shared {
+            return Err(Error::NotFound);
+        }
+        let wid = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        f.watchers.push((wid, sink));
+        Ok((wid, f.scrollback.iter().copied().collect()))
+    }
+
+    pub fn unwatch(&self, id: &str, watcher: u64) {
+        if let Ok(s) = self.get(id) {
+            s.flow
+                .lock()
+                .unwrap()
+                .watchers
+                .retain(|(w, _)| *w != watcher);
+        }
     }
 
     /// Requests a stop: SIGTERM to the process group, then SIGKILL after `stop_grace`.
@@ -394,8 +453,15 @@ fn forward_loop(s: &Session, rx: Receiver<Vec<u8>>, window: u64, cap: usize) {
             let excess = f.scrollback.len().saturating_sub(cap);
             f.scrollback.drain(..excess);
             f.sent += data.len() as u64;
-            f.sink.clone()
+            (f.sink.clone(), f.watchers.clone())
         };
+        let (sink, watchers) = sink;
+        for (_, w) in &watchers {
+            w(SessionEvent::Output {
+                seq,
+                data: data.clone(),
+            });
+        }
         sink(SessionEvent::Output { seq, data });
     }
 }
@@ -645,6 +711,60 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!alive(&pid), "grandchild {pid} orphaned");
         assert_eq!(e.sup.stop(&rec.id).unwrap_err().code(), "NOT_FOUND");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_shared_sessions_can_be_watched_and_unsharing_drops_viewers() {
+        let e = env(Limits::default()).await;
+        let p = profile(&e, r#"echo first; read x; echo "got:$x"; read y"#).await;
+        let ev = Events::default();
+        let rec = e.sup.start(&e.ws, &p, 24, 80, ev.sink()).await.unwrap();
+        ev.wait_for("first", |ev| ev.text().contains("first")).await;
+        let remote = Events::default();
+        assert_eq!(
+            e.sup.watch(&rec.id, remote.sink()).unwrap_err().code(),
+            "NOT_FOUND"
+        );
+        assert!(e.sup.shared_ids().is_empty());
+
+        e.sup.set_shared(&rec.id, true).unwrap();
+        assert_eq!(e.sup.shared_ids(), vec![rec.id.clone()]);
+        let (wid, back) = e.sup.watch(&rec.id, remote.sink()).unwrap();
+        assert!(
+            String::from_utf8_lossy(&back).contains("first"),
+            "scrollback first"
+        );
+        e.sup.write(&rec.id, b"one\n").unwrap();
+        remote
+            .wait_for("live", |ev| ev.text().contains("got:one"))
+            .await;
+
+        e.sup.unwatch(&rec.id, wid);
+        let (_, _) = e.sup.watch(&rec.id, remote.sink()).unwrap();
+        e.sup.set_shared(&rec.id, false).unwrap();
+        let before = remote.output_bytes();
+        e.sup.write(&rec.id, b"two\n").unwrap();
+        ev.wait_for("exit", |ev| ev.exit().is_some()).await;
+        assert_eq!(
+            remote.output_bytes(),
+            before,
+            "unshared output reached a viewer"
+        );
+        assert!(remote.exit().is_none());
+        assert!(e.sup.shared_ids().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_watcher_sees_the_exit() {
+        let e = env(Limits::default()).await;
+        let p = profile(&e, "read x; exit 3").await;
+        let ev = Events::default();
+        let rec = e.sup.start(&e.ws, &p, 24, 80, ev.sink()).await.unwrap();
+        e.sup.set_shared(&rec.id, true).unwrap();
+        let remote = Events::default();
+        e.sup.watch(&rec.id, remote.sink()).unwrap();
+        e.sup.write(&rec.id, b"\n").unwrap();
+        remote.wait_for("exit", |ev| ev.exit().is_some()).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

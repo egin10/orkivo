@@ -65,6 +65,17 @@ pub struct AuditEntry {
 
 const AUDIT_KEEP: i64 = 10_000;
 
+/// A Host this device is paired with (client side). The key lives in the OS credential store.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteHost {
+    pub id: String,
+    pub address: String,
+    pub fingerprint: String,
+    pub device_id: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SessionState {
@@ -244,6 +255,9 @@ impl Store {
         sqlx::query("DELETE FROM host_audit")
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM remote_hosts")
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -284,6 +298,51 @@ impl Store {
 
     pub async fn delete_device(&self, id: &str) -> Result<()> {
         let res = sqlx::query("DELETE FROM host_devices WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
+    pub async fn insert_remote_host(
+        &self,
+        address: &str,
+        fingerprint: &str,
+        device_id: &str,
+    ) -> Result<RemoteHost> {
+        Ok(sqlx::query_as(
+            "INSERT INTO remote_hosts (id, address, fingerprint, device_id) VALUES (?, ?, ?, ?)
+             RETURNING *",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(address)
+        .bind(fingerprint)
+        .bind(device_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn list_remote_hosts(&self) -> Result<Vec<RemoteHost>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM remote_hosts ORDER BY created_at")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn get_remote_host(&self, id: &str) -> Result<RemoteHost> {
+        sqlx::query_as("SELECT * FROM remote_hosts WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(Error::NotFound)
+    }
+
+    pub async fn delete_remote_host(&self, id: &str) -> Result<()> {
+        let res = sqlx::query("DELETE FROM remote_hosts WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
             .await?;
@@ -632,6 +691,10 @@ mod tests {
         store.insert_session("s1", &w.id, &p.id).await.unwrap();
         store.insert_device("Laptop", "h", false).await.unwrap();
         store.audit("host_started", None, None).await.unwrap();
+        store
+            .insert_remote_host("100.64.0.2:47300", "ab", "d")
+            .await
+            .unwrap();
         assert_eq!(store.delete_all().await.unwrap_err().code(), "CONFLICT");
         store
             .set_session_state("s1", SessionState::Exited, Some(0))
@@ -642,6 +705,7 @@ mod tests {
         assert!(store.list_profiles().await.unwrap().is_empty());
         assert!(store.list_devices().await.unwrap().is_empty());
         assert!(store.list_audit(10).await.unwrap().is_empty());
+        assert!(store.list_remote_hosts().await.unwrap().is_empty());
         assert!(store.list_sessions(10).await.unwrap().is_empty());
         assert!(
             tmp.path().join("t.db").exists(),

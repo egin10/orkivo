@@ -218,6 +218,9 @@ export type AuditEntry = {
   deviceName: string | null;
   address: string | null;
 };
+export type RemoteHost = { id: string; address: string; fingerprint: string; deviceId: string; createdAt: string };
+export type RemoteSession = { id: string; workspace: string; provider: string; startedAt: string };
+export type RemoteWatchEvent = { kind: "lagged" } | { kind: "ended"; exitCode: number | null };
 export type PairingCode = { code: string; expiresInSecs: number };
 
 export const api = {
@@ -294,6 +297,22 @@ export const api = {
   hostRevoke: (id: string) => invoke<void>("host_revoke", { id }),
   /** Newest first. */
   hostAudit: () => invoke<AuditEntry[]>("host_audit"),
+  /** Lets paired devices watch a running session; false ends their views at once. */
+  setSessionShared: (id: string, shared: boolean) => invoke<void>("set_session_shared", { id, shared }),
+  sharedSessions: () => invoke<string[]>("shared_sessions"),
+  /** Client side: pairs with another computer's Host using the code and fingerprint shown there. */
+  remotePair: (address: string, fingerprint: string, code: string, name: string) =>
+    invoke<RemoteHost>("remote_pair", { address, fingerprint, code, name }),
+  remoteHosts: () => invoke<RemoteHost[]>("remote_hosts"),
+  remoteForget: (id: string) => invoke<void>("remote_forget", { id }),
+  remoteSessions: (id: string) => invoke<RemoteSession[]>("remote_sessions", { id }),
+  /** Read-only stream: raw output bytes, plus `lagged` and `ended` events. */
+  remoteWatch: (id: string, session: string, onOutput: (data: Uint8Array) => void, onEvent: (e: RemoteWatchEvent) => void) => {
+    const ch = new Channel<ArrayBuffer | RemoteWatchEvent>();
+    ch.onmessage = (m) => (m instanceof ArrayBuffer ? onOutput(new Uint8Array(m)) : onEvent(m));
+    return invoke<void>("remote_watch", { id, session, onEvent: ch });
+  },
+  remoteUnwatch: () => invoke<void>("remote_unwatch"),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
   createConversation: (workspaceId: string, profile: string | null) =>
     invoke<Conversation>("create_conversation", { workspaceId, profile }),

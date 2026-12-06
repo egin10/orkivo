@@ -23,11 +23,11 @@ fn entry() -> Result<keyring::Entry> {
 
 /// Another Orkivo secret in the OS credential store, by account name (`HOST_IDENTITY`).
 /// Values are written as given: the caller validates them.
-pub struct OsSecret(pub &'static str);
+pub struct OsSecret(pub String);
 
 impl SecretStore for OsSecret {
     fn get(&self) -> Result<Option<String>> {
-        match keyring::Entry::new(SERVICE, self.0)
+        match keyring::Entry::new(SERVICE, &self.0)
             .map_err(store_err)?
             .get_password()
         {
@@ -38,14 +38,14 @@ impl SecretStore for OsSecret {
     }
 
     fn set(&self, value: &str) -> Result<()> {
-        keyring::Entry::new(SERVICE, self.0)
+        keyring::Entry::new(SERVICE, &self.0)
             .map_err(store_err)?
             .set_password(value)
             .map_err(store_err)
     }
 
     fn delete(&self) -> Result<()> {
-        match keyring::Entry::new(SERVICE, self.0)
+        match keyring::Entry::new(SERVICE, &self.0)
             .map_err(store_err)?
             .delete_credential()
         {

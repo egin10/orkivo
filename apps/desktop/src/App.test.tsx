@@ -57,6 +57,8 @@ beforeEach(() => {
         ];
       case "list_connection_profiles":
         return profiles;
+      case "shared_sessions":
+        return [];
       case "confirm_executable":
         profiles = [profile];
         return profile;
@@ -492,4 +494,18 @@ test("split panes keep independent sessions while changing orientation", async (
   expect(calls.filter((call) => call.cmd === "stop_session").map((call) => call.args))
     .toEqual([{ id: "s9" }, { id: "s2" }]);
   expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1);
+});
+
+test("a running session is private until shared", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  sessions = [rec("s2", "RUNNING")];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  const share = await screen.findByRole("button", { name: "Share" });
+  expect(share).toHaveAttribute("aria-pressed", "false");
+  await user.click(share);
+  expect(calls.find((c) => c.cmd === "set_session_shared")?.args).toEqual({ id: "s2", shared: true });
+  expect(await screen.findByRole("button", { name: "Shared" })).toHaveAttribute("aria-pressed", "true");
 });

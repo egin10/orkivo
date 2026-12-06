@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Circle, CircleAlert, Folder, LoaderCircle, Play, Square, Terminal as TerminalIcon, TriangleAlert } from "lucide-react";
+import { Circle, CircleAlert, Folder, LoaderCircle, Play, Radio, Square, Terminal as TerminalIcon, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { WorkspaceDrawers } from "@/WorkspaceDrawers";
 import { HistoryDrawer } from "@/components/ui/history-drawer";
@@ -311,6 +311,7 @@ export function SessionTerminal({
               </>)}
               <div className="ml-auto flex items-center gap-2">
                 <StateBadge state={badgeFor(status)} />
+                {id && <ShareButton id={id} />}
                 {id ? (
                   <Button variant="destructive" onClick={() => stop(id)}>
                     <Square /> Stop
@@ -408,5 +409,27 @@ function StateBadge({ state }: { state: Badge }) {
       <Icon aria-hidden className="size-3.5" />
       {label}
     </span>
+  );
+}
+
+/** Shares the running session with devices paired to this computer's Host (off by default). */
+function ShareButton({ id }: { id: string }) {
+  const [shared, setShared] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => void api.sharedSessions().then((ids) => setShared(ids.includes(id)), () => {}), [id]);
+  const toggle = () =>
+    api.setSessionShared(id, !shared).then(
+      () => (setShared(!shared), setError(null)),
+      (e) => setError(errorMessage(e)),
+    );
+  return (
+    <Button
+      variant={shared ? "secondary" : "outline"}
+      aria-pressed={shared}
+      title={error ?? (shared ? "Paired devices can watch this session" : "Only this computer sees this session")}
+      onClick={toggle}
+    >
+      <Radio aria-hidden /> {shared ? "Shared" : "Share"}
+    </Button>
   );
 }

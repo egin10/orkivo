@@ -11,6 +11,7 @@ import { Workbench } from "@/Workbench";
 import { Office } from "@/Office";
 import { PrivacyCard } from "@/Privacy";
 import { HostCard } from "@/Host";
+import { RemoteCard } from "@/Remote";
 import type { LiveSession, SessionRequest } from "@/Terminal";
 
 const SECTIONS = [
@@ -246,6 +247,7 @@ function Settings({ simple }: { simple: boolean }) {
       <ApiKeyCard guide={simple} />
       <PrivacyCard />
       {!simple && <HostCard />}
+      {!simple && <RemoteCard />}
     </div>
   );
 }

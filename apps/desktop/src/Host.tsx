@@ -15,6 +15,9 @@ const EVENTS: Record<string, string> = {
   connected: "Device connected",
   disconnected: "Device disconnected",
   revoked: "Device revoked",
+  shared: "Session shared",
+  unshared: "Session no longer shared",
+  watched: "Device started watching a session",
 };
 
 /** Remote access (ADR 0009): off at every start; paired devices and revocation. */

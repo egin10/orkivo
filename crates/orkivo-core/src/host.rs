@@ -2,7 +2,8 @@
 //! A connection's first message either pairs a new device with a one-time code or
 //! authenticates a paired device with its key; anything else is closed. Nothing here starts on
 //! its own: the caller decides when the Host runs.
-use crate::storage::Store;
+use crate::session::{SessionEvent, Supervisor};
+use crate::storage::{HostDevice, Store};
 use crate::{Error, Result};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -38,16 +39,53 @@ const MAX_DEVICE_NAME: usize = 64;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum ClientMsg {
-    Auth { key: String },
-    Pair { code: String, name: String },
+    Auth {
+        key: String,
+    },
+    Pair {
+        code: String,
+        name: String,
+    },
+    /// Shared sessions.
+    List,
+    /// Streams one shared session: scrollback, then live output as binary frames.
+    Watch {
+        session: String,
+    },
+    Unwatch,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum HostMsg {
     Ready,
-    Paired { device_id: String, key: String },
+    Paired {
+        device_id: String,
+        key: String,
+    },
+    Sessions {
+        sessions: Vec<RemoteSession>,
+    },
+    /// Output was dropped because this viewer fell behind.
+    Lagged,
+    /// The watched session ended (exit) or is no longer shared or available (`exit_code` null).
+    Ended {
+        exit_code: Option<i64>,
+    },
 }
+
+/// A shared session as a paired device sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSession {
+    pub id: String,
+    pub workspace: String,
+    pub provider: String,
+    pub started_at: String,
+}
+
+/// Output frames a slow viewer may have queued before output is dropped.
+const VIEWER_QUEUE: usize = 64;
 
 /// Refuses addresses that would expose the Host beyond the one interface the user chose.
 pub fn check_bind(addr: SocketAddr) -> Result<()> {
@@ -157,6 +195,7 @@ struct Pairing {
 
 struct Shared {
     store: Store,
+    sup: Arc<Supervisor>,
     pairing: Mutex<Option<Pairing>>,
     /// Open authenticated connection per device; cancelled on revoke or a newer connection.
     conns: Mutex<HashMap<String, (u64, CancellationToken)>>,
@@ -212,7 +251,12 @@ pub struct Host {
 }
 
 impl Host {
-    pub async fn start(addr: SocketAddr, id: HostIdentity, store: Store) -> Result<Host> {
+    pub async fn start(
+        addr: SocketAddr,
+        id: HostIdentity,
+        store: Store,
+        sup: Arc<Supervisor>,
+    ) -> Result<Host> {
         check_bind(addr)?;
         let fingerprint = id.fingerprint.clone();
         let config = rustls::ServerConfig::builder_with_provider(provider())
@@ -237,6 +281,7 @@ impl Host {
         let stop = CancellationToken::new();
         let shared = Arc::new(Shared {
             store,
+            sup,
             pairing: Mutex::new(None),
             conns: Mutex::new(HashMap::new()),
             next_conn: Default::default(),
@@ -471,17 +516,7 @@ async fn serve(
             }
             audit("connected", Some((&device.id, &device.name))).await;
             if ws.send(reply(HostMsg::Ready)).await.is_ok() {
-                // shortcut: no requests are defined yet (P7-04 adds monitoring); anything but a
-                // ping ends the connection.
-                loop {
-                    tokio::select! {
-                        _ = token.cancelled() => break,
-                        m = ws.next() => match m {
-                            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-                            _ => break,
-                        },
-                    }
-                }
+                session_loop(&mut ws, &shared, &device, &from, &token).await;
             }
             let _ = ws.close(Some(refuse_or_normal(token.is_cancelled()))).await;
             {
@@ -492,11 +527,136 @@ async fn serve(
             }
             audit("disconnected", Some((&device.id, &device.name))).await;
         }
-        None => {
+        _ => {
             audit("auth_failed", None).await;
             let _ = ws.close(Some(refuse)).await;
         }
     }
+}
+
+fn text(m: &HostMsg) -> Message {
+    Message::text(serde_json::to_string(m).expect("plain struct"))
+}
+
+async fn shared_sessions(shared: &Shared) -> Vec<RemoteSession> {
+    let ids = shared.sup.shared_ids();
+    let mut out = Vec::new();
+    for r in shared.store.list_sessions(500).await.unwrap_or_default() {
+        if !ids.contains(&r.id) {
+            continue;
+        }
+        let workspace = shared
+            .store
+            .get_workspace(&r.workspace_id)
+            .await
+            .map(|w| w.name);
+        let provider = shared
+            .store
+            .get_profile(&r.connection_profile_id)
+            .await
+            .map(|p| p.label);
+        out.push(RemoteSession {
+            id: r.id,
+            workspace: workspace.unwrap_or_default(),
+            provider: provider.unwrap_or_default(),
+            started_at: r.started_at,
+        });
+    }
+    out
+}
+
+/// Requests from an authenticated device until it leaves, is revoked or the Host stops.
+async fn session_loop(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio_rustls::server::TlsStream<TcpStream>>,
+    shared: &Shared,
+    device: &HostDevice,
+    from: &str,
+    token: &CancellationToken,
+) {
+    type Watch = (
+        String,
+        u64,
+        tokio::sync::mpsc::Receiver<SessionEvent>,
+        Arc<std::sync::atomic::AtomicBool>,
+    );
+    let mut watch: Option<Watch> = None;
+    let unwatch = |w: &mut Option<Watch>| {
+        if let Some((id, wid, ..)) = w.take() {
+            shared.sup.unwatch(&id, wid);
+        }
+    };
+    loop {
+        let event = async {
+            match watch.as_mut() {
+                Some((_, _, rx, _)) => rx.recv().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            _ = token.cancelled() => break,
+            ev = event => {
+                let lagged = watch.as_ref().is_some_and(|w| w.3.swap(false, std::sync::atomic::Ordering::Relaxed));
+                if lagged && ws.send(text(&HostMsg::Lagged)).await.is_err() {
+                    break;
+                }
+                let sent = match ev {
+                    Some(SessionEvent::Output { data, .. }) => ws.send(Message::binary(data)).await,
+                    Some(SessionEvent::Exit { exit_code, .. }) => {
+                        watch = None;
+                        ws.send(text(&HostMsg::Ended { exit_code })).await
+                    }
+                    Some(SessionEvent::State { .. }) => Ok(()),
+                    // Unshared: the supervisor dropped this viewer.
+                    None => {
+                        watch = None;
+                        ws.send(text(&HostMsg::Ended { exit_code: None })).await
+                    }
+                };
+                if sent.is_err() {
+                    break;
+                }
+            }
+            m = ws.next() => {
+                let msg = match m {
+                    Some(Ok(Message::Text(t))) => serde_json::from_str::<ClientMsg>(&t).ok(),
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                };
+                let sent = match msg {
+                    Some(ClientMsg::List) => ws.send(text(&HostMsg::Sessions { sessions: shared_sessions(shared).await })).await,
+                    Some(ClientMsg::Watch { session }) => {
+                        unwatch(&mut watch);
+                        let (tx, rx) = tokio::sync::mpsc::channel(VIEWER_QUEUE);
+                        let lagged = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let flag = lagged.clone();
+                        let sink: crate::session::Sink = Arc::new(move |ev| {
+                            if tx.try_send(ev).is_err() {
+                                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        });
+                        match shared.sup.watch(&session, sink) {
+                            Ok((wid, back)) => {
+                                let _ = shared.store.audit("watched", Some((&device.id, &device.name)), Some(from)).await;
+                                watch = Some((session, wid, rx, lagged));
+                                ws.send(Message::binary(back)).await
+                            }
+                            Err(_) => ws.send(text(&HostMsg::Ended { exit_code: None })).await,
+                        }
+                    }
+                    Some(ClientMsg::Unwatch) => {
+                        unwatch(&mut watch);
+                        Ok(())
+                    }
+                    // Auth, pair or anything unknown after authentication.
+                    _ => break,
+                };
+                if sent.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    unwatch(&mut watch);
 }
 
 fn refuse_or_normal(cancelled: bool) -> CloseFrame {
@@ -624,18 +784,141 @@ pub async fn pair(
     }
 }
 
+/// Connects and authenticates with a device key; returns the connection once the Host is ready.
+pub async fn open(addr: SocketAddr, fingerprint: &str, key: &str) -> Result<ClientWs> {
+    let mut ws = connect(addr, fingerprint).await?;
+    let msg = serde_json::json!({"type": "auth", "key": key}).to_string();
+    let gone = || Error::Io("the Host closed the connection".into());
+    ws.send(Message::text(msg)).await.map_err(|_| gone())?;
+    match ws.next().await {
+        Some(Ok(Message::Text(t))) if matches!(serde_json::from_str(&t), Ok(HostMsg::Ready)) => {
+            Ok(ws)
+        }
+        _ => Err(Error::InvalidInput(
+            "the Host no longer accepts this device; pair it again".into(),
+        )),
+    }
+}
+
+/// Something a watching client receives.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemoteEvent {
+    Sessions(Vec<RemoteSession>),
+    Output(Vec<u8>),
+    Lagged,
+    Ended { exit_code: Option<i64> },
+}
+
+/// Parses one frame from the Host. `None` for pings and anything unexpected.
+pub fn parse_frame(m: Message) -> Option<RemoteEvent> {
+    match m {
+        Message::Binary(b) => Some(RemoteEvent::Output(b.to_vec())),
+        Message::Text(t) => match serde_json::from_str(&t).ok()? {
+            HostMsg::Sessions { sessions } => Some(RemoteEvent::Sessions(sessions)),
+            HostMsg::Lagged => Some(RemoteEvent::Lagged),
+            HostMsg::Ended { exit_code } => Some(RemoteEvent::Ended { exit_code }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Lists a Host's shared sessions.
+pub async fn remote_list(
+    addr: SocketAddr,
+    fingerprint: &str,
+    key: &str,
+) -> Result<Vec<RemoteSession>> {
+    let mut ws = open(addr, fingerprint, key).await?;
+    let gone = || Error::Io("the Host closed the connection".into());
+    ws.send(request_list()).await.map_err(|_| gone())?;
+    while let Some(Ok(m)) = ws.next().await {
+        if let Some(RemoteEvent::Sessions(list)) = parse_frame(m) {
+            let _ = ws.close(None).await;
+            return Ok(list);
+        }
+    }
+    Err(gone())
+}
+
+/// A read-only stream of one shared session.
+pub struct RemoteStream(ClientWs);
+
+impl RemoteStream {
+    /// `None` once the connection is gone.
+    pub async fn next(&mut self) -> Option<RemoteEvent> {
+        while let Some(Ok(m)) = self.0.next().await {
+            if let Some(e) = parse_frame(m) {
+                return Some(e);
+            }
+        }
+        None
+    }
+
+    pub async fn close(mut self) {
+        let _ = self.0.close(None).await;
+    }
+}
+
+pub async fn remote_watch(
+    addr: SocketAddr,
+    fingerprint: &str,
+    key: &str,
+    session: &str,
+) -> Result<RemoteStream> {
+    let mut ws = open(addr, fingerprint, key).await?;
+    ws.send(request_watch(session))
+        .await
+        .map_err(|_| Error::Io("the Host closed the connection".into()))?;
+    Ok(RemoteStream(ws))
+}
+
+/// Client requests after `open`.
+pub fn request_list() -> Message {
+    Message::text(r#"{"type":"list"}"#)
+}
+
+pub fn request_watch(session: &str) -> Message {
+    Message::text(serde_json::json!({"type": "watch", "session": session}).to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn sup(store: &Store) -> Arc<Supervisor> {
+        sup_with(store, crate::session::Limits::default())
+    }
+
+    fn sup_with(store: &Store, limits: crate::session::Limits) -> Arc<Supervisor> {
+        Supervisor::new(store.clone(), tokio::runtime::Handle::current(), limits)
+    }
+
     async fn host() -> (Host, Store, tempfile::TempDir) {
+        let (h, store, _, tmp) = host_with_sup().await;
+        (h, store, tmp)
+    }
+
+    async fn host_with_sup() -> (Host, Store, Arc<Supervisor>, tempfile::TempDir) {
+        host_with_limits(crate::session::Limits::default()).await
+    }
+
+    async fn host_with_limits(
+        limits: crate::session::Limits,
+    ) -> (Host, Store, Arc<Supervisor>, tempfile::TempDir) {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::open(&tmp.path().join("t.db")).await.unwrap();
         let id = HostIdentity::generate().unwrap();
-        let h = Host::start("127.0.0.1:0".parse().unwrap(), id, store.clone())
-            .await
-            .unwrap();
-        (h, store, tmp)
+        let sup = sup_with(&store, limits);
+        let h = Host::start(
+            "127.0.0.1:0".parse().unwrap(),
+            id,
+            store.clone(),
+            sup.clone(),
+        )
+        .await
+        .unwrap();
+        (h, store, sup, tmp)
     }
 
     async fn send_first(h: &Host, msg: &str) -> (ClientWs, Option<Message>) {
@@ -687,10 +970,15 @@ mod tests {
         let store = Store::open(&tmp.path().join("t.db")).await.unwrap();
         let id = HostIdentity::generate().unwrap();
         // TEST-NET-3 (RFC 5737): never assigned to a local interface.
-        let e = Host::start("203.0.113.7:0".parse().unwrap(), id, store)
-            .await
-            .err()
-            .unwrap();
+        let e = Host::start(
+            "203.0.113.7:0".parse().unwrap(),
+            id,
+            store.clone(),
+            sup(&store),
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(e.code(), "INVALID_INPUT");
     }
 
@@ -825,6 +1113,179 @@ mod tests {
             !dump.contains(&key) && !dump.contains(&c.code),
             "secret in the audit log"
         );
+    }
+
+    /// Starts a session from a script in a workspace at `tmp`, as the supervisor tests do.
+    #[cfg(unix)]
+    async fn session(
+        store: &Store,
+        sup: &Arc<Supervisor>,
+        tmp: &tempfile::TempDir,
+        script: &str,
+    ) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp.path();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ws = store
+            .create_workspace(crate::storage::NewWorkspace {
+                name: "Thesis".into(),
+                root_path: Some(dir.to_string_lossy().into()),
+                category: None,
+            })
+            .await
+            .unwrap();
+        let exe = dir.join("claude");
+        std::fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = crate::provider::verify_executable(&exe).unwrap();
+        let p = store
+            .upsert_profile(
+                crate::provider::ProviderKind::ClaudeCode,
+                "Claude Code",
+                &t.path.to_string_lossy(),
+                &t.fingerprint,
+            )
+            .await
+            .unwrap();
+        sup.start(&ws.id, &p.id, 24, 80, Arc::new(|_| {}))
+            .await
+            .unwrap()
+            .id
+    }
+
+    async fn next_event(ws: &mut ClientWs) -> RemoteEvent {
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if let Some(e) = parse_frame(m) {
+                return e;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_device_lists_and_watches_only_shared_sessions() {
+        let (h, store, sup, tmp) = host_with_sup().await;
+        let id = session(
+            &store,
+            &sup,
+            &tmp,
+            "echo hello; read x; echo \"got:$x\"; read y",
+        )
+        .await;
+        let (_, key) = paired(&h, false).await;
+        let mut ws = open(h.local_addr(), &h.fingerprint, &key).await.unwrap();
+
+        ws.send(request_list()).await.unwrap();
+        assert_eq!(next_event(&mut ws).await, RemoteEvent::Sessions(vec![]));
+        ws.send(request_watch(&id)).await.unwrap();
+        assert_eq!(
+            next_event(&mut ws).await,
+            RemoteEvent::Ended { exit_code: None },
+            "unshared"
+        );
+
+        sup.set_shared(&id, true).unwrap();
+        ws.send(request_list()).await.unwrap();
+        let RemoteEvent::Sessions(list) = next_event(&mut ws).await else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                list.len(),
+                list[0].workspace.as_str(),
+                list[0].provider.as_str()
+            ),
+            (1, "Thesis", "Claude Code")
+        );
+
+        ws.send(request_watch(&id)).await.unwrap();
+        let mut seen = String::new();
+        while !seen.contains("hello") {
+            if let RemoteEvent::Output(b) = next_event(&mut ws).await {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+        sup.write(&id, b"one\n").unwrap();
+        while !seen.contains("got:one") {
+            if let RemoteEvent::Output(b) = next_event(&mut ws).await {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+        // Unsharing ends the stream at once.
+        sup.set_shared(&id, false).unwrap();
+        loop {
+            match next_event(&mut ws).await {
+                RemoteEvent::Ended { exit_code: None } => break,
+                RemoteEvent::Output(_) => {}
+                e => panic!("{e:?}"),
+            }
+        }
+        // Remote input is not part of the protocol: it closes the connection.
+        ws.send(Message::text(r#"{"type":"input","data":"rm -rf ~"}"#))
+            .await
+            .unwrap();
+        let end = tokio::time::timeout(Duration::from_secs(2), ws.next())
+            .await
+            .unwrap();
+        assert!(!matches!(end, Some(Ok(Message::Text(_)))));
+        let log = store.list_audit(50).await.unwrap();
+        assert!(log.iter().any(|e| e.event == "watched"));
+        sup.write(&id, b"\n").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_viewer_that_never_reads_does_not_stall_the_session() {
+        // 64 MiB of output, far beyond socket buffers and the viewer queue. The local ack window
+        // is opened wide so only the remote viewer could stall the session.
+        let (h, store, sup, tmp) = host_with_limits(crate::session::Limits {
+            ack_window: u64::MAX / 2,
+            ..Default::default()
+        })
+        .await;
+        let id = session(
+            &store,
+            &sup,
+            &tmp,
+            "read x; head -c 67108864 /dev/zero; exit 0",
+        )
+        .await;
+        sup.set_shared(&id, true).unwrap();
+        let (_, key) = paired(&h, false).await;
+        let mut ws = open(h.local_addr(), &h.fingerprint, &key).await.unwrap();
+        ws.send(request_watch(&id)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        sup.write(&id, b"\n").unwrap();
+        // The viewer reads nothing; the session must still finish.
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let rec = store.list_sessions(1).await.unwrap().remove(0);
+            if rec.state == "EXITED" {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "session stalled by a slow viewer"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        drop(ws);
+    }
+
+    #[tokio::test]
+    async fn requests_before_authentication_are_refused() {
+        let (h, _s, _t) = host().await;
+        assert!(is_policy_close(
+            &send_first(&h, r#"{"type":"list"}"#).await.1
+        ));
+        assert!(is_policy_close(
+            &send_first(&h, r#"{"type":"watch","session":"x"}"#).await.1
+        ));
     }
 
     #[tokio::test]
