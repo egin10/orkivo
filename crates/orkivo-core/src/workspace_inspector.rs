@@ -213,6 +213,21 @@ pub async fn has_git_worktree(root: &str) -> Result<bool> {
         .is_some_and(|value| value.trim() == "true"))
 }
 
+/// Current branch name, the short commit when detached, or None outside a Git working tree.
+pub async fn current_branch(root: &str) -> Result<Option<String>> {
+    let root = validate_dir(root)?;
+    let Some(name) = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]).await? else {
+        return Ok(None);
+    };
+    let name = name.trim();
+    if name != "HEAD" {
+        return Ok(Some(name.into()));
+    }
+    Ok(git(&root, &["rev-parse", "--short", "HEAD"])
+        .await?
+        .map(|sha| sha.trim().to_owned()))
+}
+
 pub async fn list_changes(root: &str) -> Result<Option<Vec<Change>>> {
     let root = validate_dir(root)?;
     let Some(prefix) = git(&root, &["rev-parse", "--show-prefix"]).await? else {
@@ -361,5 +376,24 @@ mod tests {
                 .is_some()
         );
         assert!(list_changes(root).await.is_err());
+        git(repo, &["config", "--unset", "filter.example.clean"])
+            .await
+            .unwrap();
+        assert!(
+            git(repo, &["checkout", "-b", "feature/x"])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            git(repo, &["commit", "-m", "init"])
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            current_branch(root).await.unwrap().as_deref(),
+            Some("feature/x")
+        );
     }
 }

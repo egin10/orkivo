@@ -37,6 +37,14 @@ impl ProviderKind {
         Self::ALL.into_iter().find(|k| k.as_str() == s)
     }
 
+    /// Environment variable that points the CLI at one account's home folder.
+    pub fn home_env(self) -> &'static str {
+        match self {
+            ProviderKind::ClaudeCode => "CLAUDE_CONFIG_DIR",
+            ProviderKind::Codex => "CODEX_HOME",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             ProviderKind::ClaudeCode => "Claude Code",

@@ -123,6 +123,17 @@ impl SessionState {
     }
 }
 
+/// Resolved launch metadata retained only while the PTY is alive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionLaunchInfo {
+    pub workspace_folder: String,
+    pub profile_label: String,
+    pub account_name: Option<String>,
+    pub config_dir: Option<String>,
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecord {
@@ -133,6 +144,9 @@ pub struct SessionRecord {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub exit_code: Option<i64>,
+    #[sqlx(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch: Option<SessionLaunchInfo>,
 }
 
 const MAX_NAME: usize = 100;
@@ -257,6 +271,12 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM remote_hosts")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM account_usage_snapshots")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM library_items")
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

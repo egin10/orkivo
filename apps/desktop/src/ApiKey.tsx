@@ -8,9 +8,8 @@ import { api, friendlyError } from "@/ipc";
 
 /**
  * Write-only: the key goes to the OS credential store and is never read back into the UI.
- * `guide` adds first-run steps for people who have never used an API key.
  */
-export function ApiKeyCard({ guide = false, onSaved }: { guide?: boolean; onSaved?: () => void }) {
+export function ApiKeyCard({ onSaved }: { onSaved?: () => void }) {
   const [has, setHas] = useState<boolean | null>(null);
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -63,14 +62,6 @@ export function ApiKeyCard({ guide = false, onSaved }: { guide?: boolean; onSave
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
-        {guide && !has && (
-          <ol className="list-decimal space-y-1 pl-5 text-muted-foreground">
-            <li>In your web browser, open <span className="font-medium text-foreground">console.anthropic.com</span> and sign in or create an account.</li>
-            <li>Add credit under Billing if the account has none.</li>
-            <li>Go to <span className="font-medium text-foreground">API keys</span>, create a key and copy it.</li>
-            <li>Paste it below and press Save. Orkivo then checks it without using any credit.</li>
-          </ol>
-        )}
         <form onSubmit={save} className="flex flex-wrap gap-2">
           <Input
             type="password"

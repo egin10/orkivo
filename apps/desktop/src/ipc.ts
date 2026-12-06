@@ -60,6 +60,75 @@ export interface ConnectionProfile {
   updatedAt: string;
 }
 
+/** A named provider login: Orkivo stores only its home folder (CLAUDE_CONFIG_DIR / CODEX_HOME) and, for Claude, a default model. */
+export interface Account {
+  id: string;
+  providerKind: ProviderKind;
+  name: string;
+  configDir: string;
+  model: string | null;
+  isDefault: boolean;
+}
+export interface ExtensionSupport {
+  installed: Support;
+  available: Support;
+  details: Support;
+  skills: Support;
+}
+export interface InstalledPlugin {
+  id: string;
+  version: string | null;
+  scope: string | null;
+  enabled: boolean;
+  lastUpdated: string | null;
+}
+export interface Skill {
+  name: string;
+  description: string | null;
+  source: "account" | "plugin" | "project";
+  /** Plugin id or workspace name. */
+  origin: string | null;
+}
+export interface Inventory {
+  home: string;
+  plugins: InstalledPlugin[];
+  pluginsError: string | null;
+  skills: Skill[];
+}
+export interface SkillPreview {
+  name: string;
+  description: string | null;
+  files: number;
+  bytes: number;
+  skillMd: string;
+}
+export type PluginAction = "install" | "uninstall" | "enable" | "disable";
+export interface AvailablePlugin {
+  id: string;
+  name: string;
+  description: string | null;
+  marketplace: string | null;
+  installCount: number | null;
+}
+export const PROVIDERS: { kind: ProviderKind; label: string; home: string }[] = [
+  { kind: "claudeCode", label: "Claude Code", home: "~/.claude" },
+  { kind: "codex", label: "Codex CLI", home: "~/.codex" },
+];
+/** A model offered by the provider itself (Codex `model/list`, Anthropic Models API). */
+export interface ModelInfo {
+  id: string;
+  displayName: string;
+  isDefault: boolean;
+}
+
+/** configDir selects the provider home, and model becomes --model when provided. */
+export interface LaunchOptions {
+  collectClaudeUsage?: boolean;
+  accountId?: string;
+  configDir?: string;
+  model?: string;
+}
+
 export type SessionState =
   | "CREATED"
   | "STARTING"
@@ -69,6 +138,14 @@ export type SessionState =
   | "FAILED"
   | "INTERRUPTED";
 
+export interface SessionLaunchInfo {
+  workspaceFolder: string;
+  profileLabel: string;
+  accountName: string | null;
+  configDir: string | null;
+  model: string | null;
+}
+
 export interface SessionRecord {
   id: string;
   workspaceId: string;
@@ -77,6 +154,7 @@ export interface SessionRecord {
   startedAt: string;
   endedAt: string | null;
   exitCode: number | null;
+  launch?: SessionLaunchInfo;
 }
 
 export type SessionEvent =
@@ -123,6 +201,7 @@ export interface Conversation {
   updatedAt: string;
   /** Built-in agent profile id; null for conversations without one. */
   profile: string | null;
+  customAgentName?: string | null;
 }
 
 /** A built-in agent profile. Its system prompt stays in the Rust core. */
@@ -176,7 +255,7 @@ export function friendlyError(e: unknown): string {
   if (!isIpcError(e)) return String(e);
   switch (e.code) {
     case "NO_API_KEY":
-      return "Add your Anthropic API key in Settings to continue.";
+      return "Add your Anthropic API key in Accounts to continue.";
     case "CREDENTIAL_STORE_UNAVAILABLE":
       return "Your computer's password store is not available, so the key cannot be saved or read. Unlock or set up the system keyring, then try again.";
     case "BUSY":
@@ -227,12 +306,71 @@ export type RemoteWatchEvent =
   | { kind: "stop"; ok: boolean; message: string | null };
 export type PairingCode = { code: string; expiresInSecs: number };
 
+export type LibraryKind = "agent" | "skill" | "plugin";
+export type LibraryItem = { id: string; name: string; content: string };
+
+export type AppRelease = { version: string; canInstall: boolean };
+
+export interface LocalApiUsage {
+  inputTokens: number | null;
+  outputTokens: number | null;
+  trackedReplies: number;
+  totalReplies: number;
+}
+
+export interface CodexUsage {
+  lifetimeTokens: number | null;
+  dailyTokens: { startDate: string; tokens: number }[];
+  limits: { usedPercent: number; windowDurationMins: number | null; resetsAt: number | null }[];
+}
+
+export interface UsageSnapshot {
+  accountId: string;
+  data: CodexUsage;
+  observedAtMs: number;
+  refreshFailed: boolean;
+}
+
 export const api = {
+  localApiUsage: () => invoke<LocalApiUsage>("local_api_usage"),
+  codexUsage: (accountId: string) => invoke<void>("codex_usage", { accountId }),
+  accountUsageSnapshots: () => invoke<UsageSnapshot[]>("account_usage_snapshots"),
+  checkAppUpdate: () => invoke<AppRelease | null>("check_app_update"),
+  openAppReleases: () => invoke<void>("open_app_releases"),
+  installAppUpdate: (version: string) => invoke<void>("install_app_update", { version }),
+  listLibrary: (kind: LibraryKind) => invoke<LibraryItem[]>("list_library", { kind }),
+  saveLibrary: (kind: LibraryKind, id: string | null, name: string, content: string) =>
+    invoke<LibraryItem>("save_library", { kind, id, name, content }),
+  deleteLibrary: (kind: LibraryKind, id: string) => invoke<void>("delete_library", { kind, id }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
   createWorkspace: (name: string, rootPath: string | null) =>
     invoke<Workspace>("create_workspace", { input: { name, rootPath, category: null } }),
   renameWorkspace: (id: string, name: string) => invoke<Workspace>("rename_workspace", { id, name }),
   deleteWorkspace: (id: string) => invoke<void>("delete_workspace", { id }),
+  listAccounts: () => invoke<Account[]>("list_accounts"),
+  /** `configDir` null creates a new empty folder in Orkivo's data folder. */
+  addAccount: (provider: ProviderKind, name: string, configDir: string | null) =>
+    invoke<Account>("add_account", { provider, name, configDir }),
+  // Read-only Skills/plugins; `accountId` null = the provider's own default login.
+  extensionSupport: (provider: ProviderKind) => invoke<ExtensionSupport>("extension_support", { provider }),
+  installedExtensions: (provider: ProviderKind, accountId: string | null) =>
+    invoke<Inventory>("installed_extensions", { provider, accountId }),
+  availablePlugins: (provider: ProviderKind, accountId: string | null) =>
+    invoke<AvailablePlugin[]>("available_plugins", { provider, accountId }),
+  /** Changes one plugin in one account (user scope). Install/enable need `approveCode`. */
+  changePlugin: (provider: ProviderKind, accountId: string | null, action: PluginAction, pluginId: string, approveCode: boolean) =>
+    invoke<string>("change_plugin", { provider, accountId, action, pluginId, approveCode }),
+  previewSkill: (sourceDir: string) => invoke<SkillPreview>("preview_skill", { sourceDir }),
+  /** Copies a skill folder into one account; refuses if the account already has a skill with that name. */
+  installSkill: (provider: ProviderKind, accountId: string | null, sourceDir: string) =>
+    invoke<string>("install_skill", { provider, accountId, sourceDir }),
+  pluginDetails: (provider: ProviderKind, accountId: string | null, pluginId: string) =>
+    invoke<string>("plugin_details", { provider, accountId, pluginId }),
+  removeAccount: (id: string) => invoke<void>("remove_account", { id }),
+  setDefaultAccount: (id: string) => invoke<void>("set_default_account", { id }),
+  listModels: (provider: ProviderKind, accountId: string | null) =>
+    invoke<ModelInfo[]>("list_models", { provider, accountId }),
+  setAccountModel: (id: string, model: string | null) => invoke<Account>("set_account_model", { id, model }),
   listProviders: () => invoke<ProviderStatus[]>("list_providers"),
   listConnectionProfiles: () => invoke<ConnectionProfile[]>("list_connection_profiles"),
   confirmExecutable: (kind: ProviderKind) => invoke<ConnectionProfile>("confirm_executable", { kind }),
@@ -243,10 +381,12 @@ export const api = {
     cols: number,
     onOutput: (seq: number, data: Uint8Array) => void,
     onEvent: (e: SessionEvent) => void,
+    launch?: LaunchOptions,
   ) =>
     invoke<SessionRecord>("start_session", {
       workspaceId,
       profileId,
+      launch: launch ?? null,
       rows,
       cols,
       onEvent: sessionChannel(onOutput, onEvent),
@@ -260,6 +400,18 @@ export const api = {
     const buf = await invoke<ArrayBuffer>("attach_session", { id, onEvent: sessionChannel(onOutput, onEvent) });
     return { sent: Number(new DataView(buf).getBigUint64(0, true)), scrollback: new Uint8Array(buf, 8) };
   },
+  /** Starts a plain shell for a split pane in `cwd` (or the workspace folder); returns its session id. */
+  startShell: (
+    workspaceId: string,
+    cwd: string | null,
+    rows: number,
+    cols: number,
+    onOutput: (seq: number, data: Uint8Array) => void,
+    onEvent: (e: SessionEvent) => void,
+  ) => invoke<string>("start_shell", { workspaceId, cwd, rows, cols, onEvent: sessionChannel(onOutput, onEvent) }),
+  stopOrphanShells: (keep: string[]) => invoke<number>("stop_orphan_shells", { keep }),
+  sessionCwd: (id: string) => invoke<string>("session_cwd", { id }),
+  workspaceBranch: (workspaceId: string) => invoke<string | null>("workspace_branch", { workspaceId }),
   writeSessionInput: (id: string, data: string) => invoke<void>("write_session_input", { id, data }),
   resizeSession: (id: string, rows: number, cols: number) =>
     invoke<void>("resize_session", { id, rows, cols }),

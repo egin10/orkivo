@@ -159,6 +159,33 @@ test("the first message creates a conversation without a preset", async () => {
   expect(calls.some((call) => call.cmd === "list_profiles")).toBe(false);
 });
 
+test("Advanced Chat applies a custom agent and inserts editable skill text", async () => {
+  mockIPC((cmd, args) => {
+    calls.push({ cmd, args: args as Record<string, unknown> });
+    switch (cmd) {
+      case "list_workspaces": return [ws];
+      case "has_api_key": return true;
+      case "list_conversations": return [];
+      case "list_library":
+        return (args as { kind: string }).kind === "agent"
+          ? [{ id: "agent-1", name: "Reviewer", content: "Check claims" }]
+          : [{ id: "skill-1", name: "Evidence", content: "List the sources." }];
+      case "create_conversation":
+        return { ...conv, customAgentName: "Reviewer" };
+      case "send_message": return null;
+    }
+  });
+  const user = userEvent.setup();
+  render(<Chat visible />);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "Agent profile" }), "agent-1");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Insert skill" }), "skill-1");
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("List the sources.");
+  expect(calls.some((call) => call.cmd === "send_message")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  expect(calls.find((call) => call.cmd === "create_conversation")?.args).toEqual({ workspaceId: "w1", profile: "agent-1" });
+  await waitFor(() => expect(calls.find((call) => call.cmd === "send_message")?.args.turn).toMatchObject({ text: "List the sources." }));
+});
+
 test("a missing file can be selected again and approved", async () => {
   attachmentStatus = "missing";
   render(<Chat visible />);
@@ -174,7 +201,7 @@ test("a missing file can be selected again and approved", async () => {
 });
 
 test("a reply and the whole conversation can be saved as Markdown", async () => {
-  render(<Chat visible simple />);
+  render(<Chat visible />);
   await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(await screen.findByRole("button", { name: "Save as Markdown" }));
@@ -182,7 +209,7 @@ test("a reply and the whole conversation can be saved as Markdown", async () => 
   expect((await screen.findByRole("status")).textContent).toContain("Saved to /home/r/Budget review.md");
   await userEvent.click(screen.getByRole("button", { name: /Save conversation as Markdown/ }));
   expect(calls.filter((c) => c.cmd === "save_markdown")[1].args).toEqual({ conversationId: "c1", messageId: null });
-  expect(screen.getByText(/Claude · history is stored only on this computer/)).toBeTruthy();
+  expect(screen.getByText(/Anthropic API · .* · history is stored only on this computer/)).toBeTruthy();
 });
 
 test("a rejected key keeps the first-run card open with the reason", async () => {
@@ -197,7 +224,7 @@ test("a rejected key keeps the first-run card open with the reason", async () =>
         throw { code: "PROVIDER_ERROR", message: "Anthropic API 401 authentication_error: invalid x-api-key" };
     }
   });
-  render(<Chat visible simple />);
+  render(<Chat visible />);
   await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-wrong");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/did not accept the API key/);
@@ -216,7 +243,7 @@ test("a working key shows its confirmation until a conversation starts", async (
       case "create_conversation": return conv;
     }
   });
-  render(<Chat visible simple />);
+  render(<Chat visible />);
   await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-good");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText(/The key works/)).toBeInTheDocument();
@@ -237,7 +264,7 @@ test("usage shows reported tokens, marks gaps and is not a bill", () => {
 });
 
 test("a conversation can be deleted from History after confirming; files are not mentioned as deleted", async () => {
-  render(<Chat visible simple />);
+  render(<Chat visible />);
   await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(screen.getByRole("button", { name: "History" }));

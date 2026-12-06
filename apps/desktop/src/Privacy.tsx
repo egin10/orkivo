@@ -55,7 +55,7 @@ function DeleteAll({ onError }: { onError: (e: string | null) => void }) {
   const remove = () =>
     api.deleteAllData(typed).then(
       () => {
-        localStorage.clear(); // mode and other UI settings: back to first run
+        localStorage.clear(); // Reset local UI settings to their defaults.
         window.location.reload();
       },
       (e) => (setOpen(false), onError(friendlyError(e))),

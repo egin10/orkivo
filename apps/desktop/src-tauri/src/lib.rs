@@ -1,11 +1,16 @@
 //! Thin Tauri layer: typed commands over orkivo-core. No generic shell, argv or filesystem IPC:
 //! sessions launch only a confirmed provider executable in a stored workspace folder.
+mod updates;
+
+use orkivo_core::accounts::{self, Account};
 use orkivo_core::anthropic;
 use orkivo_core::chat::{
     self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
     Profile, TurnEvent, Turns,
 };
 use orkivo_core::host::{self, Host, HostIdentity, PairingCode, RemoteEvent, RemoteSession};
+use orkivo_core::inventory;
+use orkivo_core::library::{LibraryItem, LibraryKind};
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
 use orkivo_core::secrets::{HOST_IDENTITY, OsKeyring, OsSecret, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
@@ -13,6 +18,7 @@ use orkivo_core::storage::{
     AuditEntry, ConnectionProfile, HostDevice, NewWorkspace, RemoteHost, SessionRecord, Store,
     Workspace,
 };
+use orkivo_core::usage;
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
 use serde::Serialize;
 use std::sync::Arc;
@@ -132,6 +138,160 @@ async fn delete_workspace(store: State<'_, Store>, id: String) -> R<()> {
 }
 
 #[tauri::command]
+async fn list_accounts(store: State<'_, Store>) -> R<Vec<Account>> {
+    Ok(store.list_accounts().await?)
+}
+
+/// Without `config_dir`, creates a new empty folder `<app data>/<claude|codex>-accounts/<name>`;
+/// the provider CLI fills it on first login. An existing folder (e.g. an older setup) can be reused.
+#[tauri::command]
+async fn add_account<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    name: String,
+    config_dir: Option<String>,
+) -> R<Account> {
+    let dir = match config_dir.filter(|d| !d.trim().is_empty()) {
+        Some(d) => d,
+        None => {
+            let dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|e| orkivo_core::Error::Io(e.to_string()))?
+                .join(format!("{}-accounts", provider.executable()))
+                .join(accounts::check_name(&name)?);
+            std::fs::create_dir_all(&dir).map_err(orkivo_core::Error::from)?;
+            dir.to_string_lossy().into_owned()
+        }
+    };
+    Ok(store.add_account(provider, &name, &dir).await?)
+}
+
+/// Home folder of an Orkivo account of `provider`; `None` = the provider's own default login.
+async fn account_home(
+    store: &Store,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> R<Option<String>> {
+    let Some(id) = account_id else {
+        return Ok(None);
+    };
+    let a = store
+        .list_accounts()
+        .await?
+        .into_iter()
+        .find(|a| a.id == id && a.provider_kind == provider.as_str())
+        .ok_or(orkivo_core::Error::NotFound)?;
+    Ok(Some(a.config_dir))
+}
+
+#[tauri::command]
+fn extension_support(provider: ProviderKind) -> inventory::ExtensionSupport {
+    inventory::support(provider)
+}
+
+/// Installed plugins and Skills of one account (read-only).
+#[tauri::command]
+async fn installed_extensions(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> R<inventory::Inventory> {
+    let home = account_home(&store, provider, account_id).await?;
+    Ok(inventory::installed(&store, provider, home.as_deref()).await?)
+}
+
+/// Plugin catalog of the account's configured marketplaces (read-only).
+#[tauri::command]
+async fn available_plugins(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> R<Vec<inventory::AvailablePlugin>> {
+    let home = account_home(&store, provider, account_id).await?;
+    Ok(inventory::available(&store, provider, home.as_deref()).await?)
+}
+
+/// Installs, removes, enables or disables one plugin in one account (user scope).
+#[tauri::command]
+async fn change_plugin(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    action: inventory::PluginAction,
+    plugin_id: String,
+    approve_code: bool,
+) -> R<String> {
+    let home = account_home(&store, provider, account_id).await?;
+    Ok(inventory::change_plugin(
+        &store,
+        provider,
+        home.as_deref(),
+        action,
+        &plugin_id,
+        approve_code,
+    )
+    .await?)
+}
+
+/// Reads a skill folder the user picked, for review before install (read-only).
+#[tauri::command]
+async fn preview_skill(source_dir: String) -> R<inventory::SkillPreview> {
+    tauri::async_runtime::spawn_blocking(move || inventory::preview_skill(&source_dir))
+        .await
+        .map_err(|_| orkivo_core::Error::Io("skill task failed".into()))?
+        .map_err(Into::into)
+}
+
+/// Copies a skill folder into one account; never overwrites an existing skill.
+#[tauri::command]
+async fn install_skill(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    source_dir: String,
+) -> R<String> {
+    let home = account_home(&store, provider, account_id).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        inventory::install_skill(provider, home.as_deref(), &source_dir)
+    })
+    .await
+    .map_err(|_| orkivo_core::Error::Io("skill task failed".into()))?
+    .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn plugin_details(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    plugin_id: String,
+) -> R<String> {
+    let home = account_home(&store, provider, account_id).await?;
+    Ok(inventory::details(&store, provider, home.as_deref(), &plugin_id).await?)
+}
+
+#[tauri::command]
+async fn remove_account(store: State<'_, Store>, id: String) -> R<()> {
+    Ok(store.remove_account(&id).await?)
+}
+
+#[tauri::command]
+async fn set_default_account(store: State<'_, Store>, id: String) -> R<()> {
+    Ok(store.set_default_account(&id).await?)
+}
+
+#[tauri::command]
+async fn set_account_model(
+    store: State<'_, Store>,
+    id: String,
+    model: Option<String>,
+) -> R<Account> {
+    Ok(store.set_account_model(&id, model.as_deref()).await?)
+}
+
+#[tauri::command]
 async fn list_providers() -> R<Vec<ProviderStatus>> {
     tauri::async_runtime::spawn_blocking(provider::detect_all)
         .await
@@ -187,19 +347,56 @@ async fn start_session(
     sup: State<'_, Sup>,
     workspace_id: String,
     profile_id: String,
+    launch: Option<orkivo_core::session::LaunchOptions>,
     rows: u16,
     cols: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> R<SessionRecord> {
     Ok(sup
-        .start(
+        .start_with(
             &workspace_id,
             &profile_id,
+            &launch.unwrap_or_default(),
             rows,
             cols,
             channel_sink(on_event),
         )
         .await?)
+}
+
+/// A plain shell for a split pane, started in `cwd` or the workspace folder.
+#[tauri::command]
+async fn start_shell(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    cwd: Option<String>,
+    rows: u16,
+    cols: u16,
+    on_event: Channel<InvokeResponseBody>,
+) -> R<String> {
+    let cwd = match cwd {
+        Some(cwd) => cwd,
+        None => workspace_folder(&store, &workspace_id).await?,
+    };
+    Ok(sup.start_shell(&cwd, rows, cols, channel_sink(on_event))?)
+}
+
+/// Called once per page load: stops shells from a previous page that no tab re-attaches.
+#[tauri::command]
+fn stop_orphan_shells(sup: State<'_, Sup>, keep: Vec<String>) -> usize {
+    sup.stop_shells(&keep)
+}
+
+#[tauri::command]
+fn session_cwd(sup: State<'_, Sup>, id: String) -> R<String> {
+    Ok(sup.cwd(&id)?)
+}
+
+#[tauri::command]
+async fn workspace_branch(store: State<'_, Store>, workspace_id: String) -> R<Option<String>> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    Ok(workspace_inspector::current_branch(&root).await?)
 }
 
 #[tauri::command]
@@ -281,6 +478,29 @@ async fn check_api_key(api: State<'_, Api>, secrets: State<'_, Secrets>) -> R<()
         .await?
         .ok_or(orkivo_core::Error::NoApiKey)?;
     Ok(api.check_key(&key).await?)
+}
+
+/// Models a provider login can use, from the provider itself: Codex app-server `model/list`
+/// per account, Claude via the Anthropic Models API with the saved key (Claude Code has no list command).
+#[tauri::command]
+async fn list_models(
+    store: State<'_, Store>,
+    api: State<'_, Api>,
+    secrets: State<'_, Secrets>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> R<Vec<orkivo_core::usage::ModelInfo>> {
+    match provider {
+        ProviderKind::Codex => {
+            Ok(orkivo_core::usage::codex_models(&store, account_id.as_deref()).await?)
+        }
+        ProviderKind::ClaudeCode => {
+            let key = secrets_call(&secrets, |s| s.get())
+                .await?
+                .ok_or(orkivo_core::Error::NoApiKey)?;
+            Ok(api.list_models(&key).await?)
+        }
+    }
 }
 
 #[tauri::command]
@@ -722,8 +942,23 @@ fn api_base_url() -> String {
 }
 
 #[tauri::command]
-async fn list_sessions(store: State<'_, Store>) -> R<Vec<SessionRecord>> {
-    Ok(store.list_sessions(100).await?)
+async fn local_api_usage(store: State<'_, Store>) -> R<usage::LocalApiUsage> {
+    Ok(usage::local_api_usage(&store).await?)
+}
+
+#[tauri::command]
+async fn codex_usage(store: State<'_, Store>, account_id: String) -> R<()> {
+    Ok(usage::refresh_codex(&store, &account_id).await?)
+}
+
+#[tauri::command]
+async fn account_usage_snapshots(store: State<'_, Store>) -> R<Vec<usage::UsageSnapshot>> {
+    Ok(usage::snapshots(&store).await?)
+}
+
+#[tauri::command]
+async fn list_sessions(sup: State<'_, Sup>) -> R<Vec<SessionRecord>> {
+    Ok(sup.list_sessions(100).await?)
 }
 
 async fn workspace_folder(store: &Store, workspace_id: &str) -> Result<String, orkivo_core::Error> {
@@ -789,14 +1024,57 @@ async fn workspace_change_diff(
     Ok(workspace_inspector::change_diff(&root, &path).await?)
 }
 
+#[tauri::command]
+async fn list_library(store: State<'_, Store>, kind: LibraryKind) -> R<Vec<LibraryItem>> {
+    Ok(store.list_library(kind).await?)
+}
+
+#[tauri::command]
+async fn save_library(
+    store: State<'_, Store>,
+    kind: LibraryKind,
+    id: Option<String>,
+    name: String,
+    content: String,
+) -> R<LibraryItem> {
+    Ok(store
+        .save_library(kind, id.as_deref(), &name, &content)
+        .await?)
+}
+
+#[tauri::command]
+async fn delete_library(store: State<'_, Store>, kind: LibraryKind, id: String) -> R<()> {
+    Ok(store.delete_library(kind, &id).await?)
+}
+
 fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Builder<Rt> {
     builder.invoke_handler(tauri::generate_handler![
+        updates::check_app_update,
+        updates::open_app_releases,
+        updates::install_app_update,
+        list_accounts,
+        add_account,
+        remove_account,
+        extension_support,
+        installed_extensions,
+        available_plugins,
+        plugin_details,
+        change_plugin,
+        preview_skill,
+        install_skill,
+        set_default_account,
+        set_account_model,
         list_workspaces,
         list_workspace_files,
         workspace_has_git,
         preview_workspace_attachment,
         list_workspace_changes,
         workspace_change_diff,
+        workspace_branch,
+        start_shell,
+        session_cwd,
+        stop_orphan_shells,
+        list_models,
         create_workspace,
         rename_workspace,
         delete_workspace,
@@ -810,12 +1088,18 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         ack_session_output,
         stop_session,
         list_sessions,
+        local_api_usage,
+        codex_usage,
+        account_usage_snapshots,
         pick_folder,
         set_api_key,
         has_api_key,
         delete_api_key,
         check_api_key,
         list_profiles,
+        list_library,
+        save_library,
+        delete_library,
         list_conversations,
         create_conversation,
         get_conversation,
@@ -861,13 +1145,52 @@ fn init_state(db: &std::path::Path) -> Result<(Store, Sup), orkivo_core::Error> 
     Ok((store, sup))
 }
 
+/// Helper mode for the session-only Claude status line. It handles bounded stdin and stores
+/// only the documented rate limit fields. The GUI and provider are never started here.
+#[cfg(unix)]
+pub fn claude_usage_statusline() -> bool {
+    use std::io::Read;
+    if !std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == usage::CLAUDE_STATUSLINE_ARG)
+    {
+        return false;
+    }
+    if let (Some(db), Ok(account)) = (
+        std::env::var_os(usage::CLAUDE_USAGE_DB_ENV),
+        std::env::var(usage::CLAUDE_USAGE_ACCOUNT_ENV),
+    ) {
+        let mut input = Vec::new();
+        if std::io::stdin()
+            .take(65_537)
+            .read_to_end(&mut input)
+            .is_ok()
+            && input.len() <= 65_536
+        {
+            let _ = tauri::async_runtime::block_on(usage::record_claude_statusline(
+                std::path::Path::new(&db),
+                &account,
+                &input,
+            ));
+        }
+    }
+    true
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     with_commands(tauri::Builder::default())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
-            let (store, sup) = init_state(&dir.join("orkivo.db"))?;
+            let db = dir.join("orkivo.db");
+            let (store, sup) = init_state(&db)?;
+            #[cfg(unix)]
+            if let Ok(executable) = std::env::current_exe() {
+                sup.configure_claude_usage(executable, db);
+            }
             app.manage(store);
             app.manage(sup);
             app.manage::<Secrets>(Arc::new(OsKeyring));
@@ -876,6 +1199,7 @@ pub fn run() {
             app.manage(RemoteWatch::default());
             app.manage::<Api>(Arc::new(anthropic::Client::new(&api_base_url())?));
             app.manage(Turns::default());
+            app.manage(tauri::async_runtime::Mutex::new(()));
             Ok(())
         })
         .build(tauri::generate_context!())

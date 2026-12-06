@@ -13,6 +13,7 @@ import {
   type AttachmentPreview,
   type ChatMessage,
   type Conversation,
+  type LibraryItem,
   type MessageState,
   type Workspace,
 } from "@/ipc";
@@ -31,9 +32,8 @@ const STATE_LABEL: Partial<Record<MessageState, { text: string; icon: typeof Ban
 const kib = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
 
 /** Always mounted so a streaming reply and the open conversation survive navigation. */
-export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
+export function Chat({ visible, onTabStatus, onOpenExisting }: {
   visible: boolean;
-  simple?: boolean;
   onTabStatus?: (status: { label: string; busy: boolean; conversationId?: string }) => void;
   onOpenExisting?: (conversationId: string) => boolean;
 }) {
@@ -43,6 +43,9 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
   const [historyOpen, setHistoryOpen] = useState(false);
   if (!visible && historyOpen) setHistoryOpen(false);
   const [opening, setOpening] = useState(false);
+  const [agents, setAgents] = useState<LibraryItem[]>([]);
+  const [skills, setSkills] = useState<LibraryItem[]>([]);
+  const [agentId, setAgentId] = useState("");
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
@@ -67,6 +70,18 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
       setHasKey(has);
       if (!has) setOnboarding(true);
     }, (e) => (setHasKey(false), setError(friendlyError(e))));
+  }, [visible]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let current = true;
+    Promise.all([api.listLibrary("agent"), api.listLibrary("skill")]).then(([nextAgents, nextSkills]) => {
+      if (!current) return;
+      setAgents(nextAgents ?? []);
+      setSkills(nextSkills ?? []);
+      setAgentId((id) => nextAgents?.some((agent) => agent.id === id) ? id : "");
+    }, (failure) => { if (current) setError(friendlyError(failure)); });
+    return () => { current = false; };
   }, [visible]);
 
   useEffect(() => {
@@ -195,7 +210,7 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
     let conversation = active;
     try {
       if (!conversation) {
-        const created = await api.createConversation(workspaceId, null);
+        const created = await api.createConversation(workspaceId, agentId || null);
         conversation = created;
         setOnboarding(false);
         setActive(created);
@@ -266,6 +281,17 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
                 {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
             </label>
+            {!active && agents.length > 0 && (
+              <label className="flex items-center gap-2 text-sm">
+                Agent profile
+                <select title="The selected instructions are sent to the provider with each reply request" value={agentId} disabled={running || opening} onChange={(event) => setAgentId(event.target.value)}
+                  className="h-8 max-w-44 border border-input bg-background px-2 text-sm">
+                  <option value="">No agent</option>
+                  {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                </select>
+              </label>
+            )}
+            {active?.customAgentName && <span className="text-xs text-muted-foreground">{active.customAgentName}</span>}
           </div>
           {visible && (
             <WorkspaceDrawers
@@ -311,7 +337,7 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
         {saved && <p role="status" className="mt-3 text-sm break-all">{saved}</p>}
         <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
-          {onboarding && <ApiKeyCard guide={simple} onSaved={() => setHasKey(true)} />}
+          {onboarding && <ApiKeyCard onSaved={() => setHasKey(true)} />}
           {!workspaceId ? (
             <p className="text-sm text-muted-foreground">Create a workspace first, on the Workspaces page.</p>
           ) : (
@@ -320,7 +346,7 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
                 <>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span>
-                      {simple ? "Claude" : `Anthropic API · ${active.model}`} · history is stored only on this computer
+                      Anthropic API · {active.model} · history is stored only on this computer
                     </span>
                     <span>{usageSummary(messages)}</span>
                     <Button variant="outline" size="sm" className="ml-auto" disabled={running || opening || !messages.length} onClick={() => save(null)}>
@@ -363,7 +389,20 @@ export function Chat({ visible, simple = false, onTabStatus, onOpenExisting }: {
                   placeholder="Write a message…"
                   className="max-h-36 min-h-12 w-full resize-y bg-transparent px-1 py-1 text-sm focus-visible:outline-none"
                 />
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {skills.length > 0 && (
+                    <select aria-label="Insert skill" value="" disabled={running || opening}
+                      className="h-8 max-w-44 border border-input bg-background px-2 text-sm"
+                      onChange={(event) => {
+                        const skill = skills.find((item) => item.id === event.target.value);
+                        if (skill) setText((draft) => draft ? `${draft}
+
+${skill.content}` : skill.content);
+                      }}>
+                      <option value="">Insert skill…</option>
+                      {skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.name}</option>)}
+                    </select>
+                  )}
                   <Button type="button" variant="outline" size="sm" disabled={running || opening} onClick={attach}>
                     <Paperclip aria-hidden /> Attach document…
                   </Button>

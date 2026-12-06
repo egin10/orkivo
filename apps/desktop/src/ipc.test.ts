@@ -3,7 +3,7 @@ import { friendlyError, providerHint } from "./ipc";
 
 test("every mapped error gets plain language with a next step", () => {
   const e = (code: string, message = "raw") => friendlyError({ code, message });
-  expect(e("NO_API_KEY")).toMatch(/Settings/);
+  expect(e("NO_API_KEY")).toMatch(/Accounts/);
   expect(e("CREDENTIAL_STORE_UNAVAILABLE")).toMatch(/password store/);
   expect(e("BUSY")).toMatch(/Stop/);
   expect(e("ATTACHMENT_CHANGED", "“a.txt” changed")).toBe("“a.txt” changed");

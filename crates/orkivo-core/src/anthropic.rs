@@ -150,6 +150,33 @@ impl Client {
         http_error(resp).await.map(drop)
     }
 
+    /// Lists the models this key can use (`GET /v1/models`, newest first; no inference).
+    pub async fn list_models(&self, key: &str) -> Result<Vec<crate::usage::ModelInfo>> {
+        let resp = self
+            .http
+            .get(format!("{}/v1/models?limit=1000", self.base_url))
+            .header("x-api-key", key)
+            .header("anthropic-version", API_VERSION)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(net)?;
+        let body: Value = http_error(resp).await?.json().await.map_err(net)?;
+        Ok(body["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|model| {
+                let id = model["id"].as_str()?;
+                Some(crate::usage::ModelInfo {
+                    id: id.into(),
+                    display_name: model["display_name"].as_str().unwrap_or(id).into(),
+                    is_default: false,
+                })
+            })
+            .collect())
+    }
+
     /// Streams one request. Cancelling drops the connection and returns the outcome so far
     /// with `cancelled: true`; tokens generated before that may still be billed.
     pub async fn stream(
@@ -393,6 +420,24 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("ended before"));
         assert_eq!(text, "Hel");
+    }
+
+    #[tokio::test]
+    async fn list_models_returns_ids_and_names() {
+        let body = r#"{"data":[{"id":"claude-x-1","display_name":"Claude X"},{"id":"claude-y"}],"has_more":false}"#;
+        let (url, req) = fake_server("200 OK", body.into(), false).await;
+        let models = Client::new(&url)
+            .unwrap()
+            .list_models("sk-test")
+            .await
+            .unwrap();
+        assert!(req.await.unwrap().starts_with("GET /v1/models?limit=1000 "));
+        assert_eq!(models.len(), 2);
+        assert_eq!(
+            (models[0].id.as_str(), models[0].display_name.as_str()),
+            ("claude-x-1", "Claude X")
+        );
+        assert_eq!(models[1].display_name, "claude-y");
     }
 
     #[tokio::test]

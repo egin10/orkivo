@@ -2,5 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    #[cfg(unix)]
+    if orkivo_desktop_lib::claude_usage_statusline() {
+        return;
+    }
     orkivo_desktop_lib::run()
 }

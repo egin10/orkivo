@@ -1,5 +1,7 @@
 # Phase 07 Plan: Orkivo Host (evaluation)
 
+For current product scope and acceptance gates, see the [roadmap](ROADMAP.md) and [ADR 0013](adr/0013-open-source-provider-profiles.md).
+
 Status: Approved (all recommendations, 2026-12-06) · Date: 2026-12-06 · Base: `0aa6730`
 
 ## Exit gate (ROADMAP)

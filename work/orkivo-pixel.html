@@ -1,0 +1,89 @@
+<section id="orkivo-pixel" aria-label="Mockup Orkivo Advanced Mode tema pixel">
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@600&display=swap');
+#orkivo-pixel{--pink:#e84393;--ink:#f3edf1;--muted:#bbb0bf;--line:#423644;--surface:#241e28;--terminal:#17141c;color:var(--ink);background:var(--surface);border:2px solid var(--line);font:14px/1.5 system-ui,sans-serif}
+#orkivo-pixel *{box-sizing:border-box}
+#orkivo-pixel header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 19px;border-bottom:2px solid var(--line)}
+#orkivo-pixel .wordmark{font:600 30px/1 "Pixelify Sans",monospace;letter-spacing:.04em}
+#orkivo-pixel .wordmark span{color:var(--pink);margin-right:8px}
+#orkivo-pixel .shell{display:grid;grid-template-columns:minmax(180px,24%) minmax(0,1fr)}
+#orkivo-pixel nav{padding:20px 13px;border-right:2px solid var(--line);background:#201a24}
+#orkivo-pixel .caption{color:var(--muted);font:12px/1.5 monospace;letter-spacing:.12em}
+#orkivo-pixel .folder{margin:18px 0 5px;padding-left:8px}
+#orkivo-pixel button{font:inherit;color:inherit;background:transparent;border:1px solid transparent;border-radius:0;padding:9px 11px}
+#orkivo-pixel button:focus-visible{outline:2px solid #f7a6ce;outline-offset:3px}
+#orkivo-pixel .session{width:100%;text-align:left;display:grid;grid-template-columns:10px minmax(0,1fr);gap:1px 9px;align-items:center;border-left:3px solid transparent}
+#orkivo-pixel .session:hover{background:#332737}
+#orkivo-pixel .session[aria-pressed=true]{background:#3b263a;border-left-color:var(--pink)}
+#orkivo-pixel .session small{grid-column:2;color:var(--muted)}
+#orkivo-pixel .pixel{width:7px;height:7px;background:#958499}
+#orkivo-pixel .pixel.running{background:#a0e3b0}
+#orkivo-pixel .content{padding:20px;min-width:0}
+#orkivo-pixel .head{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:17px}
+#orkivo-pixel h2{margin:0;font-size:23px;line-height:1.2}
+#orkivo-pixel .action{background:var(--pink);color:#1c1917;border-color:var(--pink);font-weight:650;box-shadow:3px 3px 0 #793356}
+#orkivo-pixel .action:hover:not(:disabled){background:#f16fb0}
+#orkivo-pixel .action:disabled{background:#392c3a;color:#cfc1cd;border-color:var(--line);box-shadow:none}
+#orkivo-pixel .screen{border:2px solid var(--line);background:var(--terminal)}
+#orkivo-pixel .screenbar,#orkivo-pixel .foot{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 13px;color:var(--muted);font:12px/1.5 monospace;background:#211b27}
+#orkivo-pixel .screenbar{border-bottom:1px solid var(--line)}
+#orkivo-pixel .foot{border-top:1px solid var(--line);overflow-wrap:anywhere}
+#orkivo-pixel .output{min-height:255px;padding:18px 14px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.75 ui-monospace,monospace}
+#orkivo-pixel .prompt{color:#f481bc}
+@media(max-width:550px){#orkivo-pixel .shell{grid-template-columns:minmax(0,1fr)}#orkivo-pixel nav{border-right:0;border-bottom:2px solid var(--line);padding:12px}#orkivo-pixel .content{padding:12px}#orkivo-pixel .folder{margin-top:8px}#orkivo-pixel .output{min-height:190px}}
+</style>
+<header><div class="wordmark"><span aria-hidden="true">▦</span>Orkivo</div><div class="caption">Pratinjau tema Pixel</div></header>
+<div class="shell">
+<nav aria-label="Sesi per workspace">
+<div class="caption">WORKSPACES</div>
+<div class="folder"><i data-lucide="folder-open" aria-hidden="true"></i> Riset Produk</div>
+<button type="button" class="session cursor-interaction" data-session="claude" aria-pressed="true"><span class="pixel running" aria-hidden="true"></span><span>Claude Code</span><small>Berjalan</small></button>
+<div class="folder"><i data-lucide="folder" aria-hidden="true"></i> Situs Pribadi</div>
+<button type="button" class="session cursor-interaction" data-session="codex" aria-pressed="false"><span class="pixel" aria-hidden="true"></span><span>Codex</span><small>Selesai</small></button>
+</nav>
+<div class="content">
+<div class="head"><div><div class="caption">TERMINAL</div><h2 data-workspace>Riset Produk</h2></div><button class="action cursor-interaction" type="button" data-stop>Hentikan sesi</button></div>
+<div class="screen">
+<div class="screenbar"><span data-provider>Claude Code · Pribadi</span><span data-status role="status">■ Berjalan</span></div>
+<pre class="output"><span data-output>$ claude
+Claude Code
+Workspace: ~/work/riset-produk
+
+</span><span class="prompt" data-prompt>❯ ▉</span></pre>
+<div class="foot"><span data-path>~/work/riset-produk</span><span>PTY · Linux</span></div>
+</div>
+</div>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('orkivo-pixel');
+  const sessions = {
+    claude: { workspace: 'Riset Produk', provider: 'Claude Code', path: '~/work/riset-produk', command: 'claude', running: true },
+    codex: { workspace: 'Situs Pribadi', provider: 'Codex', path: '~/work/situs-pribadi', command: 'codex', running: false }
+  };
+  let selected = 'claude';
+  const buttons = [...root.querySelectorAll('[data-session]')];
+  const stop = root.querySelector('[data-stop]');
+  function render() {
+    const session = sessions[selected];
+    const status = session.running ? 'Berjalan' : 'Selesai';
+    root.querySelector('[data-workspace]').textContent = session.workspace;
+    root.querySelector('[data-provider]').textContent = session.provider + ' · Pribadi';
+    root.querySelector('[data-status]').textContent = '■ ' + status;
+    root.querySelector('[data-path]').textContent = session.path;
+    root.querySelector('[data-output]').textContent = '$ ' + session.command + '\n' + session.provider + '\nWorkspace: ' + session.path + '\n\n';
+    root.querySelector('[data-prompt]').textContent = session.running ? '❯ ▉' : 'Sesi berakhir.';
+    stop.disabled = !session.running;
+    for (const button of buttons) {
+      const entry = sessions[button.dataset.session];
+      button.setAttribute('aria-pressed', String(button.dataset.session === selected));
+      button.querySelector('small').textContent = entry.running ? 'Berjalan' : 'Selesai';
+      button.querySelector('.pixel').classList.toggle('running', entry.running);
+    }
+  }
+  for (const button of buttons) button.addEventListener('click', () => { selected = button.dataset.session; render(); });
+  stop.addEventListener('click', () => { sessions[selected].running = false; render(); });
+  render();
+})();
+</script>
+</section>

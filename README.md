@@ -1,8 +1,12 @@
 # Orkivo — Starter Documentation
 
-Every AI. Every Agent. Everyone.
+Orkivo is a local-first desktop workspace for developers working with CLI agents, licensed under [MIT](LICENSE). The historical Linux x64 Beta candidate is documented in [Phase 06](docs/PHASE_06_REPORT.md). See [Start Here](START_HERE.md) and the [roadmap](docs/ROADMAP.md) for the current product direction.
 
-Status: Public Beta candidate (Phase 06), Linux x64 only; see docs/PHASE_06_REPORT.md. Start with START_HERE.md. See [the roadmap](docs/ROADMAP.md) for the Developer Alpha, Universal Alpha, and Public Beta sequence. AGENTS.md and CLAUDE.md govern AI-assisted implementation. Architecture decisions are in docs/adr/.
+## Accounts, Skills, and Plugins
+
+The planned account workflow lets you create named profiles, sign in through the provider CLI, and select a profile and model before launching a session. Claude Code is the first multi-account target, followed by Codex CLI. The Skills and Plugins pages will show installed items grouped by provider and account. For example, a plugin installed in **Claude Code → Work** appears in that group, while **Claude Code → Personal** shows its own inventory. See the [acceptance gates](docs/ROADMAP.md#core-accounts-and-installed-extensions) for required validation.
+
+an external CLI is an optional integration for externally managed Claude Code accounts and tools. Provider CLIs, an external CLI, and third-party extensions have their own licenses and terms.
 
 ## Layout
 ```
@@ -39,6 +43,20 @@ cargo test --workspace
 No test calls a paid AI provider or reads credentials. The IPC smoke test runs `claude --version` / `codex --version` if they are on PATH.
 
 App data (SQLite DB) lives in the OS app-data dir for `dev.orkivo.desktop` (Linux: `~/.local/share/dev.orkivo.desktop/`).
+
+## Account usage
+
+Overview shows a compact usage summary by account. Open **Usage** for source, update time, limit resets and recent daily activity where available. Provider setup and the optional Anthropic API key are under **Accounts**.
+
+On Linux, **Refresh** asks the confirmed Codex CLI for the selected account's usage and limits through its documented App Server interface. It uses that account's `CODEX_HOME` and starts no model turn. On Unix, Orkivo automatically records available limits for named Claude Code accounts when a supported subscription reports them after a response. This uses the Orkivo status line for that session. The native `/usage` command is also available. The most recent reading is stored per account across restarts. The UI labels expired readings and failed refreshes **Stale**. The Anthropic API row summarizes tokens recorded in local Orkivo conversation history, with coverage shown in **Usage**.
+
+## Orkivo updates
+
+The sidebar shows the running version. At startup, Orkivo checks GitHub and displays a dismissible toast in the bottom-right corner when a newer stable release is available. Use **Check for updates** or **Open releases** from that toast. The check requests public release metadata and sends no workspace or provider data.
+
+**Update now** is available for Linux AppImages built with the Orkivo updater public key when the release provides an updater manifest. Stop any active sessions before applying, then close and reopen Orkivo. Debian and unsigned builds use **Open releases**.
+
+For an authorized signed release, build the AppImage with a Tauri config overlay setting `bundle.createUpdaterArtifacts` to `true` and `plugins.updater.pubkey` to the approved public key. Provide the matching signing key to the release build using Tauri's signing environment. Publish the signed artifact and a `latest.json` manifest for the same version as the stable release tag after native update validation. See the [Tauri updater guide](https://v2.tauri.app/plugin/updater/).
 
 ## Install and uninstall (Linux x64, Beta)
 Installers are unsigned and come from a manual CI run (artifact `orkivo-linux-x64`) or from `npm run tauri build -- --bundles deb,appimage` (output in `target/release/bundle/`). macOS and Windows are not supported in this Beta.

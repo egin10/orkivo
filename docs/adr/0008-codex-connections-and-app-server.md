@@ -2,6 +2,8 @@
 
 Status: Proposed (Phase 05 evaluation, pending human review) · Date: 2026-12-06
 
+Current profile and installed inventory direction is recorded in [ADR 0013](0013-open-source-provider-profiles.md).
+
 ## Context
 - The Phase 05 gate asks for an evaluation of multiple connections per provider (Codex first), and for validation of a second structured adapter before Simple Mode covers more than Anthropic.
 - Today `connection_profiles` exists, but each provider has one connection, and Codex runs only in the terminal (PTY).

@@ -10,12 +10,12 @@
 //! - waiter: polls for exit, cleans the process group, drains output, persists the end state.
 use crate::provider::{ProviderKind, Support, recheck_executable};
 use crate::pty::{self, Pty};
-use crate::storage::{SessionRecord, SessionState, Store, validate_dir};
+use crate::storage::{SessionLaunchInfo, SessionRecord, SessionState, Store, validate_dir};
 use crate::{Error, Result};
 use portable_pty::{Child, MasterPty};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -79,6 +79,9 @@ struct Flow {
 
 struct Session {
     id: String,
+    /// A split-pane shell (not in session history).
+    shell: bool,
+    launch_info: SessionLaunchInfo,
     state: Mutex<SessionState>,
     input: SyncSender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -95,8 +98,58 @@ pub struct Supervisor {
     store: Store,
     rt: tokio::runtime::Handle,
     limits: Limits,
+    #[cfg(unix)]
+    claude_usage: std::sync::OnceLock<(PathBuf, PathBuf)>,
     /// Held only to look up / insert / remove handles, never across I/O.
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+}
+
+/// Per-session launch choices (ADR 0010/0013): account home folder and model. Both optional.
+#[derive(Debug, Default, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchOptions {
+    /// Named account selected by the UI, if any.
+    pub account_id: Option<String>,
+    /// Use Orkivo’s status line for this Claude Code session only.
+    #[serde(default)]
+    pub collect_claude_usage: bool,
+    /// Existing absolute folder passed as the provider's home variable
+    /// (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`): one folder = one login.
+    pub config_dir: Option<String>,
+    /// Model alias or id passed as `--model`.
+    pub model: Option<String>,
+}
+
+/// A model alias or id safe to pass as one `--model` argument.
+pub fn check_model_name(m: &str) -> Result<&str> {
+    let ok = (1..=64).contains(&m.len())
+        && !m.starts_with('-')
+        && m.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-:[]".contains(c));
+    ok.then_some(m)
+        .ok_or_else(|| Error::InvalidInput("invalid model name".into()))
+}
+
+impl LaunchOptions {
+    /// Returns extra argv and the canonical config folder, rejecting anything unsafe.
+    fn validate(&self) -> Result<(Vec<String>, Option<PathBuf>)> {
+        let config_dir = self.config_dir.as_deref().filter(|d| !d.is_empty());
+        let model = self.model.as_deref().filter(|m| !m.is_empty());
+        let mut args = Vec::new();
+        if let Some(m) = model {
+            check_model_name(m)?;
+            args = vec!["--model".into(), m.into()];
+        }
+        // Accept `~/…` as typed in the UI; anything else must already be absolute.
+        let home = std::env::var("HOME").ok();
+        let dir = config_dir
+            .map(|d| match (d.strip_prefix("~/"), &home) {
+                (Some(rest), Some(h)) => validate_dir(&format!("{h}/{rest}")),
+                _ => validate_dir(d),
+            })
+            .transpose()?;
+        Ok((args, dir))
+    }
 }
 
 const TERM_ENV: &[(&str, &str)] = &[("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
@@ -107,8 +160,15 @@ impl Supervisor {
             store,
             rt,
             limits,
+            #[cfg(unix)]
+            claude_usage: std::sync::OnceLock::new(),
             sessions: Mutex::default(),
         })
+    }
+
+    #[cfg(unix)]
+    pub fn configure_claude_usage(&self, executable: PathBuf, db: PathBuf) {
+        let _ = self.claude_usage.set((executable, db));
     }
 
     fn get(&self, id: &str) -> Result<Arc<Session>> {
@@ -124,11 +184,44 @@ impl Supervisor {
         self.sessions.lock().unwrap().keys().cloned().collect()
     }
 
+    /// Returns recent session records with the launch details of still-active PTYs.
+    pub async fn list_sessions(&self, limit: i64) -> Result<Vec<SessionRecord>> {
+        let mut records = self.store.list_sessions(limit).await?;
+        let sessions = self.sessions.lock().unwrap();
+        for record in &mut records {
+            record.launch = sessions
+                .get(&record.id)
+                .map(|session| session.launch_info.clone());
+        }
+        Ok(records)
+    }
+
     /// Validates workspace, profile and executable trust, then launches the provider CLI.
     pub async fn start(
         self: &Arc<Self>,
         workspace_id: &str,
         profile_id: &str,
+        rows: u16,
+        cols: u16,
+        sink: Sink,
+    ) -> Result<SessionRecord> {
+        self.start_with(
+            workspace_id,
+            profile_id,
+            &LaunchOptions::default(),
+            rows,
+            cols,
+            sink,
+        )
+        .await
+    }
+
+    /// Like `start`, with an optional Claude account (config folder) and model.
+    pub async fn start_with(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        profile_id: &str,
+        opts: &LaunchOptions,
         rows: u16,
         cols: u16,
         sink: Sink,
@@ -146,8 +239,64 @@ impl Supervisor {
                 "provider does not support PTY launch".into(),
             ));
         }
+        let (extra_args, config_dir) = opts.validate()?;
+        let account_name = if let Some(account_id) = opts.account_id.as_deref() {
+            let account = self
+                .store
+                .list_accounts()
+                .await?
+                .into_iter()
+                .find(|account| account.id == account_id)
+                .ok_or(Error::NotFound)?;
+            if account.provider_kind != kind.as_str()
+                || config_dir.as_deref() != Some(Path::new(&account.config_dir))
+            {
+                return Err(Error::InvalidInput(
+                    "account does not match the launch profile".into(),
+                ));
+            }
+            Some(account.name)
+        } else {
+            None
+        };
         let exe = recheck_executable(Path::new(&profile.executable_path), &profile.fingerprint)?;
         pty::size(rows, cols)?;
+
+        let mut argv = kind.launch_argv(&exe.path);
+        argv.extend(extra_args);
+        let mut env = TERM_ENV.to_vec();
+        let config_dir = config_dir.map(|d| d.to_string_lossy().into_owned());
+        if let Some(d) = &config_dir {
+            env.push((kind.home_env(), d));
+        }
+        if opts.collect_claude_usage {
+            #[cfg(not(unix))]
+            return Err(Error::InvalidInput(
+                "Claude usage collection requires Unix.".into(),
+            ));
+            #[cfg(unix)]
+            {
+                let account_id = opts
+                    .account_id
+                    .as_deref()
+                    .filter(|_| kind == ProviderKind::ClaudeCode)
+                    .ok_or_else(|| {
+                        Error::InvalidInput(
+                            "Choose a named Claude account to collect usage.".into(),
+                        )
+                    })?;
+                let (executable, db) = self.claude_usage.get().ok_or_else(|| {
+                    Error::InvalidInput("Claude usage collection is unavailable.".into())
+                })?;
+                let db = db
+                    .to_str()
+                    .ok_or_else(|| Error::InvalidInput("Invalid usage database path.".into()))?;
+                argv.push("--settings".into());
+                argv.push(crate::usage::claude_statusline_settings(executable)?);
+                env.push((crate::usage::CLAUDE_USAGE_DB_ENV, db));
+                env.push((crate::usage::CLAUDE_USAGE_ACCOUNT_ENV, account_id));
+            }
+        }
 
         let id = uuid::Uuid::new_v4().to_string();
         let mut rec = self
@@ -157,8 +306,7 @@ impl Supervisor {
         self.store
             .set_session_state(&id, SessionState::Starting, None)
             .await?;
-        let argv = kind.launch_argv(&exe.path);
-        let pty = match pty::spawn(&argv, &cwd, TERM_ENV, rows, cols) {
+        let pty = match pty::spawn(&argv, &cwd, &env, rows, cols) {
             Ok(p) => p,
             Err(e) => {
                 self.store
@@ -171,11 +319,75 @@ impl Supervisor {
             .set_session_state(&id, SessionState::Running, None)
             .await?;
         rec.state = SessionState::Running.as_str().into();
-        self.launch(id, pty, sink);
+        let launch_info = SessionLaunchInfo {
+            workspace_folder: cwd.to_string_lossy().into_owned(),
+            profile_label: profile.label,
+            account_name,
+            config_dir,
+            model: opts.model.clone().filter(|model| !model.is_empty()),
+        };
+        rec.launch = Some(launch_info.clone());
+        self.launch(id, launch_info, pty, sink, false);
         Ok(rec)
     }
 
-    fn launch(self: &Arc<Self>, id: String, pty: Pty, sink: Sink) {
+    /// Starts the user's shell in `cwd` for a split pane. Shell panes are not recorded in session history.
+    pub fn start_shell(
+        self: &Arc<Self>,
+        cwd: &str,
+        rows: u16,
+        cols: u16,
+        sink: Sink,
+    ) -> Result<String> {
+        let cwd = validate_dir(cwd)?;
+        pty::size(rows, cols)?;
+        #[cfg(unix)]
+        let shell = std::env::var("SHELL")
+            .ok()
+            .filter(|shell| Path::new(shell).is_absolute())
+            .unwrap_or_else(|| "/bin/sh".into());
+        #[cfg(not(unix))]
+        let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+        let pty = pty::spawn(std::slice::from_ref(&shell), &cwd, TERM_ENV, rows, cols)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let info = SessionLaunchInfo {
+            workspace_folder: cwd.to_string_lossy().into_owned(),
+            profile_label: "Shell".into(),
+            account_name: None,
+            config_dir: None,
+            model: None,
+        };
+        self.launch(id.clone(), info, pty, sink, true);
+        Ok(id)
+    }
+
+    /// Current folder of a live session's process; falls back to its launch folder where the OS does not expose it.
+    pub fn cwd(&self, id: &str) -> Result<String> {
+        let s = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or(Error::NotFound)?;
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = s
+            .pid
+            .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+        {
+            return Ok(dir.to_string_lossy().into_owned());
+        }
+        Ok(s.launch_info.workspace_folder.clone())
+    }
+
+    fn launch(
+        self: &Arc<Self>,
+        id: String,
+        launch_info: SessionLaunchInfo,
+        pty: Pty,
+        sink: Sink,
+        shell: bool,
+    ) {
         let l = &self.limits;
         let (in_tx, in_rx) = mpsc::sync_channel::<Vec<u8>>(l.input_queue);
         let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(l.channel_chunks);
@@ -187,6 +399,8 @@ impl Supervisor {
         } = pty;
         let s = Arc::new(Session {
             id: id.clone(),
+            shell,
+            launch_info,
             state: Mutex::new(SessionState::Running),
             input: in_tx,
             #[cfg(unix)]
@@ -371,6 +585,19 @@ impl Supervisor {
 
     /// Requests a stop: SIGTERM to the process group, then SIGKILL after `stop_grace`.
     /// Returns immediately; completion is reported through the Exit event.
+    /// Stops shell panes not listed in `keep` (after a webview reload, only re-attached shells have an owner).
+    pub fn stop_shells(self: &Arc<Self>, keep: &[String]) -> usize {
+        let ids: Vec<String> = self
+            .sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s.shell && !keep.contains(&s.id))
+            .map(|s| s.id.clone())
+            .collect();
+        ids.iter().filter(|id| self.stop(id).is_ok()).count()
+    }
+
     pub fn stop(self: &Arc<Self>, id: &str) -> Result<()> {
         let s = self.get(id)?;
         if *s.state.lock().unwrap() != SessionState::Running {
@@ -654,11 +881,66 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn shell_pane_runs_in_cwd_without_history() {
+        let e = env(Limits::default()).await;
+        let sub = e.dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let ev = Events::default();
+        let id = e
+            .sup
+            .start_shell(sub.to_str().unwrap(), 24, 80, ev.sink())
+            .unwrap();
+        let cwd = e.sup.cwd(&id).unwrap();
+        assert_eq!(
+            std::path::Path::new(&cwd).canonicalize().unwrap(),
+            sub.canonicalize().unwrap()
+        );
+        assert!(e.store.list_sessions(10).await.unwrap().is_empty());
+        let other = e
+            .sup
+            .start_shell(sub.to_str().unwrap(), 24, 80, Events::default().sink())
+            .unwrap();
+        assert_eq!(e.sup.stop_shells(std::slice::from_ref(&other)), 1);
+        assert!(e.sup.cwd(&other).is_ok());
+        assert!(e.sup.stop_shells(&[]) >= 1); // the first shell may still be stopping
+        assert!(e.sup.start_shell("relative", 24, 80, ev.sink()).is_err());
+        ev.wait_for("exit", |ev| ev.exit().is_some()).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn resize_reaches_child() {
         let e = env(Limits::default()).await;
         let p = profile(&e, "read _; stty size").await;
         let ev = Events::default();
-        let rec = e.sup.start(&e.ws, &p, 24, 80, ev.sink()).await.unwrap();
+        let dir = e.dir.to_string_lossy().into_owned();
+        let account = e
+            .store
+            .add_account(ProviderKind::ClaudeCode, "work", &dir)
+            .await
+            .unwrap();
+        let opts = LaunchOptions {
+            account_id: Some(account.id),
+            collect_claude_usage: false,
+            config_dir: Some(account.config_dir),
+            model: Some("sonnet".into()),
+        };
+        let rec = e
+            .sup
+            .start_with(&e.ws, &p, &opts, 24, 80, ev.sink())
+            .await
+            .unwrap();
+        assert_eq!(
+            rec.launch,
+            Some(SessionLaunchInfo {
+                workspace_folder: dir,
+                profile_label: ProviderKind::ClaudeCode.label().into(),
+                account_name: Some("work".into()),
+                config_dir: opts.config_dir,
+                model: opts.model,
+            })
+        );
+        assert_eq!(e.sup.list_sessions(1).await.unwrap()[0].launch, rec.launch);
+        assert!(e.store.list_sessions(1).await.unwrap()[0].launch.is_none());
         e.sup.resize(&rec.id, 40, 100).unwrap();
         assert_eq!(
             e.sup.resize(&rec.id, 0, 100).unwrap_err().code(),
@@ -959,5 +1241,43 @@ mod tests {
             assert_eq!(db_state(&e.store, id).await.0, "EXITED");
         }
         assert!(e.sup.active_ids().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod launch_options_tests {
+    use super::*;
+
+    fn opts(dir: Option<&str>, model: Option<&str>) -> LaunchOptions {
+        LaunchOptions {
+            account_id: None,
+            collect_claude_usage: false,
+            config_dir: dir.map(Into::into),
+            model: model.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn validates_model_and_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().to_str().unwrap();
+        let (args, dir) = opts(Some(d), Some("opus")).validate().unwrap();
+        assert_eq!(args, ["--model", "opus"]);
+        assert_eq!(dir.unwrap(), tmp.path().canonicalize().unwrap());
+        assert_eq!(opts(Some(""), Some("")).validate().unwrap(), (vec![], None));
+        for bad in [
+            "--dangerously-skip-permissions",
+            "a b",
+            "x;rm",
+            &"m".repeat(65),
+        ] {
+            assert!(opts(None, Some(bad)).validate().is_err(), "{bad}");
+        }
+        assert!(opts(Some("relative"), None).validate().is_err());
+        assert!(opts(Some("/no/such/dir/x"), None).validate().is_err());
+        assert_eq!(
+            opts(None, Some("gpt-5")).validate().unwrap().0,
+            ["--model", "gpt-5"]
+        );
     }
 }

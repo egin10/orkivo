@@ -3,12 +3,10 @@
 Status: Product direction agreed | 2026-12-06
 
 ## Vision
-Every AI. Every Agent. Everyone.
-
-Orkivo is a local-first Universal AI Agent Workspace for work, business, and everyday life. Its go-to-market starts with developers and its product design serves a broader audience.
+Orkivo is a local-first workspace for developers and engineering teams running CLI agents across software projects.
 
 ## Users and problem
-Developer Alpha serves developers and small engineering teams using multiple CLI agents. Universal Alpha starts with researchers who repeatedly summarize documents, with data analysts as an adjacent persona to validate. The product addresses fragmented configurations, scattered sessions, and difficulty returning to previous work.
+Developer Alpha serves developers and small engineering teams using multiple CLI agents, including several Claude Code logins side by side. The product addresses fragmented configurations, scattered sessions, and difficulty returning to previous work.
 
 ## Product principles
 - Local-first: no Orkivo account or cloud required for desktop releases; online providers still require internet and their own authentication.
@@ -19,9 +17,12 @@ Developer Alpha serves developers and small engineering teams using multiple CLI
 
 ## Release scope
 
-- **Developer Alpha** detects supported Claude Code and Codex CLIs, uses provider-native login, and runs a real PTY from a selected folder. Users can interact, resize, cancel, see exit status, and reopen local session metadata. Workspace removal preserves source files. One active connection profile per provider is sufficient.
-- **Universal Alpha** uses one official structured integration with a participant-owned API key. A researcher creates a workspace without Git, selects a provider and built-in agent profile, attaches one local text document, approves sending it, submits a chat instruction, receives a streamed response, and saves the result as Markdown. Closing and reopening Orkivo restores conversation history. The entire journey works without terminal knowledge.
-- **Public Beta** supports Simple Mode and Advanced Mode on natively validated platforms. Linux x64 and macOS ARM64 are the initial targets. Windows x64 and macOS Intel require separate native validation before being advertised. Beta includes accessible navigation, local history export and deletion, and install/uninstall documentation. Expanded profiles, MCP, skills, and usage are prioritized by pilot needs. Available usage identifies its source and coverage, and estimates stay distinct from provider invoices.
+- **Sessions** run provider CLIs in a workspace using a real PTY. Users select a connection profile and model before launch. A running session keeps its selected profile and model. Accounts use provider-native sign-in and are independent of workspaces and model selection.
+- **Accounts** supports multiple local profiles per supported provider. Validate Claude Code first using separate `CLAUDE_CONFIG_DIR` directories, then Codex CLI using separate `CODEX_HOME` directories and a validated credential storage mode. Extend to other providers after proving their account isolation. Removing a profile unregisters it and preserves provider data.
+- **Skills and Plugins** each show installed items grouped by provider, then by named account or connection profile, including the provider's default profile. Each group shows its own installed items and known version, source, scope and enabled state. Show distinct empty, unknown and unavailable states. Shared installations identify their scope. Catalog entries and import-only items appear separately from installed inventory.
+- **Extension changes** target explicitly selected compatible profiles. Preview affected profiles and changes before apply, require explicit approval for plugin hooks, and show results per profile. Personal tools and provider-managed data remain under user control.
+- **an external CLI** is an optional Claude Code integration for externally managed profiles and tools. Native profile selection and inventory for supported providers are part of Orkivo.
+- **Public Beta** uses a single developer workspace with Overview, Sessions, Workspaces, Accounts, Skills, Plugins, Usage, and Settings. Advertise only native-validated platforms and capabilities. Linux x64 and macOS ARM64 are the initial targets. See the roadmap for account and extension acceptance gates.
 
 ## Data and privacy
 
@@ -42,7 +43,7 @@ Remote Host, optional Cloud, orchestration, and a curated Hub are product hypoth
 - Idle memory target (revised 2026-12-06, human decision): **Linux x86_64 release build: <= 350 MiB total idle PSS**, summed over the app and its WebView processes (WebKitWebProcess, WebKitNetworkProcess), excluding provider processes; method in docs/PHASE_02_REPORT.md §6. macOS gets its own baseline and target, measured on the Mac mini M2 when available. History: the earlier target was <= 150 MiB; Phase 00 measured 308 MiB and Phase 02 310–313 MiB, which exceeded it, mostly because of shared WebKitGTK/Mesa libraries (~156 MiB).
 
 ## Business model (hypotheses)
-Community Edition stays free and local-first. Personal Pro, Team, Enterprise, self-hosted offerings, and Hub revenue are hypotheses. AI provider costs are separate from Orkivo subscriptions. Validate willingness to pay before building billing. Distribution via GitHub releases, docs, developer communities and direct pilots. License and trademark/domain remain undecided pending review; do not publish proprietary code or assets without rights.
+Community Edition stays free and local-first. Personal Pro, Team, Enterprise, self-hosted offerings, and Hub revenue are hypotheses. AI provider costs are separate from Orkivo subscriptions. Validate willingness to pay before building billing. Distribution via GitHub releases, docs, developer communities and direct pilots. Orkivo source and documentation are open source under the [MIT License](../LICENSE). Third-party code, tools, assets and extensions retain their own licenses. Trademark and domain decisions remain open.
 
 ## Success gates
-Internal: daily use on Linux/macOS for one week, no critical process/credential bugs. Beta: target 20 testers, 5 team conversations, measure activation (first successful session), repeat document tasks, week-2 retention, crash-free sessions and support burden with consent. Commercial: paid pilot commitments and validated remote/cloud security before general availability.
+Internal: daily use on Linux/macOS for one week, no critical process/credential bugs. Beta: target 20 testers, 5 team conversations, measure activation (first successful session), repeat session use, week-2 retention, crash-free sessions and support burden with consent. Commercial: paid pilot commitments and validated remote/cloud security before general availability.

@@ -7,7 +7,7 @@ Status: Proposed baseline. Versions must be verified and pinned during Phase 00;
 | Core | Rust stable | Pin toolchain after testing; Cargo workspace |
 | Desktop | Tauri 2 | System WebView, typed IPC, platform capabilities |
 | UI | React + Vite + TypeScript | Strict TS, npm lockfile |
-| Styling | Tailwind CSS + shadcn/ui | Accessible primitives, shared tokens |
+| Styling | Tailwind CSS + shadcn/ui | Accessible Base UI primitives and shared theme tokens. Component styling follows the [Neobrutalism Components](https://github.com/ekmas/neobrutalism-components) reference |
 | State | Zustand | Add only if needed; avoid duplicate server state |
 | Async | Tokio | Bounded channels, cancellation, blocking work isolated |
 | Terminal | portable-pty + xterm.js | Verify PTY and ConPTY support on target OS |
@@ -19,6 +19,10 @@ Status: Proposed baseline. Versions must be verified and pinned during Phase 00;
 | Tests | cargo test, Vitest, Playwright | Browser tests mock IPC; native smoke tests separate |
 | CI | GitHub Actions | Linux/macOS/Windows matrix; pin actions; no paid AI calls |
 | Future cloud | Go, PostgreSQL, optional Redis, Nginx | Separate service only after validation |
+
+## Licensing and provider integrations
+
+Orkivo uses SPDX `MIT` in first-party package metadata and ships the [MIT License](../LICENSE). Preserve third-party notices and verify redistribution rights for dependencies, assets and any bundled tools. an external CLI and provider CLIs are optional external executables governed by their own terms. The core stores nonsecret profile metadata locally and uses provider-native credential storage and inventory mechanisms.
 
 ## Dependency rules
 Use maintained packages with compatible licenses; pin exact resolved dependencies via lockfiles. Verify official docs, package source and license before introducing a dependency. Avoid unneeded frameworks, network services and unsafe Rust. Any unsafe code needs documented invariant and review. Do not upgrade major versions incidentally. Record ADR for significant architecture changes. Run cargo fmt, clippy, test; npm typecheck, lint, test, build. Evaluate cargo audit and npm audit findings, do not auto-fix breaking upgrades. Generate SBOM and sign releases before public distribution where feasible.

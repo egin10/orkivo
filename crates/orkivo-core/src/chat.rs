@@ -4,6 +4,7 @@
 //! Attachments are references. The user approves a file's exact content (by SHA-256); every
 //! request re-reads it and refuses to send if the content changed or the file is gone.
 use crate::anthropic::{self, Client};
+use crate::library::LibraryKind;
 use crate::storage::Store;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -32,6 +33,9 @@ pub struct Conversation {
     pub updated_at: String,
     /// Built-in agent profile id; `None` means no system prompt.
     pub profile: Option<String>,
+    pub custom_agent_name: Option<String>,
+    #[serde(skip)]
+    custom_agent_system: Option<String>,
 }
 
 /// A built-in, read-only agent profile: a system prompt chosen when a conversation starts.
@@ -238,18 +242,26 @@ impl Store {
         workspace_id: &str,
         profile_id: Option<&str>,
     ) -> Result<Conversation> {
-        if profile_id.is_some_and(|p| profile(p).is_none()) {
-            return Err(Error::InvalidInput("unknown agent profile".into()));
-        }
+        let (builtin, custom) = match profile_id {
+            Some(id) if profile(id).is_some() => (Some(id), None),
+            Some(id) if uuid::Uuid::parse_str(id).is_ok() => {
+                (None, Some(self.get_library(LibraryKind::Agent, id).await?))
+            }
+            Some(_) => return Err(Error::InvalidInput("unknown agent profile".into())),
+            None => (None, None),
+        };
         self.get_workspace(workspace_id).await?;
         Ok(sqlx::query_as(
-            "INSERT INTO conversations (id, workspace_id, provider, model, title, profile)
-             VALUES (?, ?, 'anthropicApi', ?, 'New conversation', ?) RETURNING *",
+            "INSERT INTO conversations
+              (id, workspace_id, provider, model, title, profile, custom_agent_name, custom_agent_system)
+             VALUES (?, ?, 'anthropicApi', ?, 'New conversation', ?, ?, ?) RETURNING *",
         )
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(workspace_id)
         .bind(anthropic::MODEL)
-        .bind(profile_id)
+        .bind(builtin)
+        .bind(custom.as_ref().map(|item| &item.name))
+        .bind(custom.as_ref().map(|item| &item.content))
         .fetch_one(&self.pool)
         .await?)
     }
@@ -428,7 +440,7 @@ fn document(name: &str, data: String) -> Value {
     })
 }
 
-fn request_body(model: &str, profile_id: Option<&str>, messages: Vec<Value>) -> Value {
+fn request_body(model: &str, system: Option<&str>, messages: Vec<Value>) -> Value {
     let mut body = json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
@@ -437,8 +449,8 @@ fn request_body(model: &str, profile_id: Option<&str>, messages: Vec<Value>) -> 
         "fallbacks": "default",
         "messages": messages,
     });
-    if let Some(p) = profile_id.and_then(profile) {
-        body["system"] = json!(p.system);
+    if let Some(system) = system {
+        body["system"] = json!(system);
     }
     body
 }
@@ -456,8 +468,12 @@ pub fn to_markdown(detail: &ConversationDetail, message_id: Option<&str>) -> Res
     }
     let c = &detail.conversation;
     let mut out = format!("# {}\n\n", c.title);
-    if let Some(p) = c.profile.as_deref().and_then(profile) {
-        out += &format!("Agent: {} · ", p.name);
+    if let Some(name) = c
+        .custom_agent_name
+        .as_deref()
+        .or_else(|| c.profile.as_deref().and_then(profile).map(|p| p.name))
+    {
+        out += &format!("Agent: {name} · ");
     }
     out += &format!("Model: {} · Saved from Orkivo\n", c.model);
     for m in &detail.messages {
@@ -637,7 +653,18 @@ pub async fn run_turn(
     }
     let body = request_body(
         &detail.conversation.model,
-        detail.conversation.profile.as_deref(),
+        detail
+            .conversation
+            .custom_agent_system
+            .as_deref()
+            .or_else(|| {
+                detail
+                    .conversation
+                    .profile
+                    .as_deref()
+                    .and_then(profile)
+                    .map(|p| p.system)
+            }),
         build_messages(&detail.messages, new_user)?,
     );
 
@@ -980,6 +1007,61 @@ mod tests {
         .unwrap();
         let body = body_of(&h.await.unwrap());
         assert_eq!(body["system"], PROFILES[0].system);
+    }
+
+    #[tokio::test]
+    async fn custom_agent_instructions_survive_library_edits_and_deletion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, conversation) = setup(&tmp).await;
+        let agent = store
+            .save_library(LibraryKind::Agent, None, "Reviewer", "Check claims.")
+            .await
+            .unwrap();
+        let conversation = store
+            .create_conversation(&conversation.workspace_id, Some(&agent.id))
+            .await
+            .unwrap();
+        store
+            .save_library(
+                LibraryKind::Agent,
+                Some(&agent.id),
+                "Editor",
+                "Use a different format.",
+            )
+            .await
+            .unwrap();
+        store
+            .delete_library(LibraryKind::Agent, &agent.id)
+            .await
+            .unwrap();
+
+        let (url, handle) = fake_server("200 OK", sse(HAPPY), false).await;
+        run_turn(
+            &store,
+            &Client::new(&url).unwrap(),
+            "k",
+            NewTurn {
+                conversation_id: conversation.id.clone(),
+                text: "Review it.".into(),
+                attachment: None,
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(body_of(&handle.await.unwrap())["system"], "Check claims.");
+        let detail = store.get_conversation(&conversation.id).await.unwrap();
+        assert_eq!(
+            detail.conversation.custom_agent_name.as_deref(),
+            Some("Reviewer")
+        );
+        assert!(
+            serde_json::to_value(&detail.conversation)
+                .unwrap()
+                .get("customAgentSystem")
+                .is_none()
+        );
     }
 
     #[tokio::test]

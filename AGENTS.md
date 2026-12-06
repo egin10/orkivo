@@ -7,6 +7,8 @@ Read docs/PRD.md, docs/ARCHITECTURE.md, docs/TECH_STACK.md and docs/ROADMAP.md b
 Human is Product Owner and Lead Architect. Use three roles only by default: Backend (Rust, IPC, storage, adapters), Frontend (React, UX, terminal), QA (independent review and tests). If agent delegation is unavailable, perform these roles sequentially and say so. Share typed contracts before parallel implementation; avoid overlapping file ownership. QA reports findings before release. Security is a responsibility of all three roles, not an additional agent by default.
 
 ## Hard rules
+- Orkivo is MIT-licensed. Preserve third-party notices and verify redistribution rights before importing or bundling external material.
+- Use provider capability checks for account isolation and source installed Skills and Plugins from per-profile inventory. See ADR 0013.
 - No commit, push, merge, tag, publish, deploy or release without explicit human approval.
 - For authorized commits, keep commit messages focused on the change and omit automated AI attribution trailers, including `Co-Authored-By: Claude`.
 - No destructive commands, credential access, paid AI calls, global tool installation, or remote service changes without explicit authorization.

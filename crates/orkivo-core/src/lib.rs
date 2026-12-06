@@ -1,14 +1,18 @@
 //! Orkivo core: storage, providers (detection, capabilities, executable trust), PTY and the
 //! session supervisor, structured chat (Anthropic Messages API) and the credential store.
 //! No Tauri dependency.
+pub mod accounts;
 pub mod anthropic;
 pub mod chat;
 pub mod host;
+pub mod inventory;
+pub mod library;
 pub mod provider;
 pub mod pty;
 pub mod secrets;
 pub mod session;
 pub mod storage;
+pub mod usage;
 pub mod workspace_inspector;
 
 use std::fmt;

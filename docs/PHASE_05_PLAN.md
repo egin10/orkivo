@@ -1,5 +1,7 @@
 # Phase 05 Plan: Agent Profiles, MCP, Skills and Usage
 
+For current product scope and acceptance gates, see the [roadmap](ROADMAP.md) and [ADR 0013](adr/0013-open-source-provider-profiles.md).
+
 Status: Closed (pilot waived, 2026-12-06); approved with all recommendations · Date: 2026-12-06 · Base: `82c4a7e`
 
 ## Exit gate (ROADMAP)

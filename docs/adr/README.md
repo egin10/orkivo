@@ -1,3 +1,9 @@
 # Architecture Decision Records
 
 Create numbered ADRs as decisions are validated. Each ADR records context, decision, alternatives, consequences, status and date. Initial candidates: Tauri/Rust, local-first storage, provider adapter, PTY lifecycle, privacy and distribution. Proposed decisions in the architecture document are not proof of implementation feasibility.
+
+[ADR 0013](0013-open-source-provider-profiles.md) records the current MIT, provider profile, and installed extension direction. [ADR 0010](0010-session-first-claude-accounts.md) records the Session-first decision. [ADR 0011](0011-accounts-via-external-cli.md) and [ADR 0012](0012-external-cli-gui.md) record earlier external CLI integration decisions.
+
+[ADR 0014](0014-signed-desktop-updates.md) records the GitHub release check and signed AppImage update path.
+
+[ADR 0017](0017-overview-account-usage.md) records the sources and platform scope for the Overview usage summary.

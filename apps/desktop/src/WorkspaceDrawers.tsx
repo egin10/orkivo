@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { ArrowLeft, File, Folder, FolderTree, GitBranch, Link2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SideDrawer } from "@/components/ui/history-drawer";
-import { api, errorMessage, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
+import { api, errorMessage, type AttachmentPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
 
 export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach }: {
   workspace: Workspace | undefined;
@@ -34,7 +34,7 @@ export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach }: {
             })} />
           : <p className="text-sm text-muted-foreground">Select a workspace with a folder to browse files.</p>)}
       </SideDrawer>
-      {(!gitOnly || hasGit) && <SideDrawer title="Workspace changes" label="Changes" icon={<GitBranch aria-hidden />}
+      {(!gitOnly || hasGit) && <SideDrawer wide title="Workspace changes" label="Changes" icon={<GitBranch aria-hidden />}
         open={drawer === "changes"} onOpenChange={(open) => setDrawer(open ? "changes" : null)}>
         {drawer === "changes" && (workspace?.rootPath
           ? <Changes key={workspace.id} workspace={workspace} />
@@ -48,6 +48,7 @@ function Files({ workspace, onAttach }: { workspace: Workspace; onAttach?: (path
   const [path, setPath] = useState("");
   const [listing, setListing] = useState<WorkspaceDirectory | null>(null);
   const [error, setError] = useState("");
+  const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
     api.listWorkspaceFiles(workspace.id, path).then(
@@ -61,6 +62,7 @@ function Files({ workspace, onAttach }: { workspace: Workspace; onAttach?: (path
     setError("");
     setPath(next);
   };
+  if (open) return <FileView workspace={workspace} path={open} onBack={() => setOpen(null)} />;
   return (
     <div className="grid gap-3">
       <div className="flex items-center gap-2">
@@ -84,6 +86,11 @@ function Files({ workspace, onAttach }: { workspace: Workspace; onAttach?: (path
                 <Button variant="ghost" className="w-full justify-start"
                   aria-label={`Review ${entry.name} as attachment`}
                   onClick={() => onAttach(path ? `${path}/${entry.name}` : entry.name)}>
+                  <File aria-hidden /> <span className="truncate">{entry.name}</span>
+                </Button>
+              ) : entry.kind === "file" ? (
+                <Button variant="ghost" className="w-full justify-start" aria-label={`View ${entry.name}`}
+                  onClick={() => setOpen(path ? `${path}/${entry.name}` : entry.name)}>
                   <File aria-hidden /> <span className="truncate">{entry.name}</span>
                 </Button>
               ) : (
@@ -128,7 +135,8 @@ function Changes({ workspace }: { workspace: Workspace }) {
   }, [selected, workspace.id, revision]);
 
   return (
-    <div className="grid gap-3">
+    <div className="grid h-full min-h-0 grid-cols-[minmax(12rem,20rem)_minmax(0,1fr)] gap-4">
+    <div className="grid min-h-0 content-start gap-3 overflow-y-auto">
       <div className="flex items-center justify-between gap-2">
         <p className="min-w-0 break-all font-mono text-sm">{workspace.name}</p>
         <Button variant="outline" size="icon" aria-label="Refresh changes" onClick={() => {
@@ -161,15 +169,76 @@ function Changes({ workspace }: { workspace: Workspace }) {
           ))}
         </ul>
       )}
-      {selected && (
-        <section aria-label="Selected change" className="grid min-w-0 gap-2 border-2 p-3">
+    </div>
+      {selected ? (
+        <section aria-label="Selected change" className="flex min-h-0 min-w-0 flex-col gap-2 border-2 p-3">
           <h3 className="break-all font-heading text-sm font-semibold">{selected.path}</h3>
-          {selected.status === "??" && <p className="text-sm text-muted-foreground">Untracked file. Git has no diff for this file yet.</p>}
+          {selected.status === "??" && <FileContent workspace={workspace} path={selected.path} note="New file, not tracked by Git yet." />}
           {diffError && <p role="alert" className="text-sm text-destructive">{diffError}</p>}
           {selected.status !== "??" && !diffError && diff === null && <p role="status" className="text-sm text-muted-foreground">Loading diff…</p>}
-          {diff !== null && <pre className="max-h-96 overflow-auto border bg-background p-2 text-xs">{diff || "No text diff available."}</pre>}
+          {diff !== null && (diff ? <Diff text={diff} /> : <p className="text-sm text-muted-foreground">No text diff available.</p>)}
         </section>
+      ) : (
+        <p className="border-2 border-dashed p-3 text-sm text-muted-foreground">Select a file to see its changes.</p>
       )}
     </div>
+  );
+}
+
+/** Read-only file viewer: text only, up to 1 MiB, confined to the workspace folder by the backend. */
+function FileView({ workspace, path, onBack }: { workspace: Workspace; path: string; onBack: () => void }) {
+  return (
+    <div className="grid min-w-0 gap-3">
+      <div className="flex items-center gap-2">
+        <Button variant="outline" size="icon" aria-label="Back to files" onClick={onBack}><ArrowLeft aria-hidden /></Button>
+        <p className="min-w-0 break-all font-mono text-sm">{workspace.name} / {path}</p>
+      </div>
+      <FileContent workspace={workspace} path={path} />
+    </div>
+  );
+}
+
+function FileContent({ workspace, path, note }: { workspace: Workspace; path: string; note?: string }) {
+  const [file, setFile] = useState<{ path: string; value: AttachmentPreview | string } | null>(null);
+  useEffect(() => {
+    let active = true;
+    api.previewWorkspaceAttachment(workspace.id, path).then(
+      (value) => { if (active) setFile({ path, value }); },
+      (failure) => { if (active) setFile({ path, value: errorMessage(failure) }); },
+    );
+    return () => { active = false; };
+  }, [workspace.id, path]);
+  if (file?.path !== path) return <p role="status" className="text-sm text-muted-foreground">Loading file…</p>;
+  if (typeof file.value === "string") return <p role="alert" className="text-sm text-destructive">{file.value}</p>;
+  const lines = file.value.content.split("\n");
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      <p className="text-xs text-muted-foreground">{lines.length} lines · {file.value.size.toLocaleString()} bytes</p>
+      <pre aria-label={`Contents of ${path}`} className="min-h-0 flex-1 overflow-auto border bg-background py-2 text-xs leading-5">
+        {lines.map((line, i) => (
+          <div key={i} className="flex">
+            <span aria-hidden className="w-10 shrink-0 select-none pr-3 text-right text-muted-foreground">{i + 1}</span>
+            <span className="whitespace-pre pr-2">{line}</span>
+          </div>
+        ))}
+      </pre>
+    </div>
+  );
+}
+
+function diffClass(line: string) {
+  if (line.startsWith("+++") || line.startsWith("---")) return "text-muted-foreground";
+  if (line.startsWith("+")) return "bg-success/15 text-success";
+  if (line.startsWith("-")) return "bg-destructive/15 text-destructive";
+  if (line.startsWith("@@")) return "text-brand";
+  return "";
+}
+
+function Diff({ text }: { text: string }) {
+  return (
+    <pre aria-label="Diff" className="min-h-0 flex-1 overflow-auto border bg-background py-2 text-xs leading-5">
+      {text.split("\n").map((line, i) => <div key={i} className={`whitespace-pre px-2 ${diffClass(line)}`}>{line || " "}</div>)}
+    </pre>
   );
 }

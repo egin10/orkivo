@@ -1,30 +1,55 @@
+import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import App from "./App";
-import type { ConnectionProfile, SessionRecord, Workspace } from "./ipc";
+import type { ConnectionProfile, LaunchOptions, SessionRecord, UsageSnapshot, Workspace } from "./ipc";
 
 // xterm needs a real browser; a fake records what the UI writes to the terminal.
 const written: string[] = [];
+let fittedRows = 24;
+const terminalInputs = new Map<Element, (data: string) => void>();
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     rows = 24;
     cols = 80;
-    loadAddon() {}
-    open() {}
+    loadAddon(addon: { activate(terminal: { rows: number }): void }) { addon.activate(this); }
+    host?: Element;
+    open(host: Element) { this.host = host; }
+    resize() {}
+    lines: string[] = [];
+    buffer = { active: {
+      baseY: 0,
+      getLine: (row: number) => {
+        const line = this.lines[row];
+        return line === undefined ? undefined : { translateToString: () => line };
+      },
+    } };
     write(d: string | Uint8Array, cb?: () => void) {
-      written.push(typeof d === "string" ? d : new TextDecoder().decode(d));
+      const text = typeof d === "string" ? d : new TextDecoder().decode(d);
+      this.lines = text.split("\n");
+      written.push(text);
       cb?.();
     }
     reset() {}
     focus() {}
     dispose() {}
-    onData = () => ({ dispose() {} });
+    onData = (handler: (data: string) => void) => {
+      const host = this.host!;
+      terminalInputs.set(host, handler);
+      return { dispose: () => terminalInputs.delete(host) };
+    };
     onResize = () => ({ dispose() {} });
   },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    activate(terminal: { rows: number }) { this.terminal = terminal; }
+    terminal?: { rows: number };
+    fit() { if (this.terminal) this.terminal.rows = fittedRows; }
+  },
+}));
 
 let workspaces: Workspace[];
 let profiles: ConnectionProfile[];
@@ -32,24 +57,69 @@ const caps = { ptyLaunch: "supported", structuredChat: "unknown", resume: "unkno
 let calls: { cmd: string; args: unknown }[];
 let sessions: SessionRecord[];
 let startError: unknown;
+let appRelease: { version: string; canInstall: boolean } | null;
+let updateError: unknown;
+let usageSnapshots: UsageSnapshot[];
+let usageError: unknown;
 const profile = { id: "p1", providerKind: "claudeCode", label: "Claude Code", executablePath: "/real/claude", createdAt: "", updatedAt: "" } as ConnectionProfile;
 const folderWs = { id: "w1", name: "Repo", rootPath: "/src/repo", category: null, createdAt: "", updatedAt: "" };
 const rec = (id: string, state: SessionRecord["state"], exitCode: number | null = null): SessionRecord => ({
   id, workspaceId: "w1", connectionProfileId: "p1", state, startedAt: "2026-12-06T10:00:00.000Z", endedAt: null, exitCode,
 });
 
+/** Accounts, Plugins and Skills are tabs inside Settings. */
+async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") {
+  await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Settings" }));
+  await userEvent.click(screen.getByRole("tab", { name: tab }));
+}
+
 beforeEach(() => {
+  sessionStorage.clear();
   workspaces = [];
   profiles = [];
   calls = [];
   sessions = [];
   startError = null;
+  appRelease = null;
+  updateError = null;
+  usageSnapshots = [];
+  usageError = null;
   written.length = 0;
-  // Existing tests cover Advanced Mode; Simple Mode (the first-run default) has its own test.
-  localStorage.setItem("mode", "advanced");
+  fittedRows = 24;
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     switch (cmd) {
+      case "plugin:app|version":
+        return "0.0.1";
+      case "local_api_usage":
+        return { inputTokens: 16, outputTokens: 4, trackedReplies: 1, totalReplies: 2 };
+      case "account_usage_snapshots":
+        return usageSnapshots;
+      case "codex_usage": {
+        const { accountId } = args as { accountId: string };
+        if (usageError) {
+          usageSnapshots = usageSnapshots.map((row) => row.accountId === accountId
+            ? { ...row, refreshFailed: true } : row);
+          throw usageError;
+        }
+        usageSnapshots = [{
+          accountId,
+          observedAtMs: Date.now(),
+          refreshFailed: false,
+          data: {
+            lifetimeTokens: 12345,
+            dailyTokens: [{ startDate: "2026-12-06", tokens: 300 }],
+            limits: [{ usedPercent: 23, windowDurationMins: 300, resetsAt: 2_000_000_000 }],
+          },
+        }];
+        return null;
+      }
+      case "check_app_update":
+        if (updateError) throw updateError;
+        return appRelease;
+      case "install_app_update":
+      case "open_app_releases":
+        return null;
       case "list_providers":
         return [
           { kind: "claudeCode", detection: { status: "found", path: "/bin/claude", version: "1.0.0" }, capabilities: caps },
@@ -57,6 +127,10 @@ beforeEach(() => {
         ];
       case "list_connection_profiles":
         return profiles;
+      case "host_status":
+        return { address: null, fingerprint: null, devices: [] };
+      case "host_audit":
+      case "remote_hosts":
       case "shared_sessions":
         return [];
       case "confirm_executable":
@@ -71,8 +145,16 @@ beforeEach(() => {
         };
       case "list_workspace_changes":
         return [{ path: "docs/note.md", status: " M" }];
+      case "session_cwd":
+        return "/repo/sub";
+      case "start_shell":
+        return `shell-${calls.filter((c) => c.cmd === "start_shell").length}`;
+      case "workspace_branch":
+        return "main";
       case "workspace_change_diff":
         return "-old\n+new";
+      case "preview_workspace_attachment":
+        return { path: "x", name: "note.md", size: 12, sha256: "", content: "# Note\nhello" };
       case "list_sessions":
         return sessions;
       case "attach_session": {
@@ -81,9 +163,23 @@ beforeEach(() => {
         buf.set(new TextEncoder().encode("hello"), 8);
         return buf.buffer;
       }
-      case "start_session":
+      case "start_session": {
         if (startError) throw startError;
-        return rec("s9", "RUNNING");
+        const { workspaceId, profileId, launch } = args as { workspaceId: string; profileId: string; launch: LaunchOptions };
+        fittedRows = 20;
+        return {
+          ...rec("s9", "RUNNING"),
+          workspaceId,
+          connectionProfileId: profileId,
+          launch: {
+            workspaceFolder: workspaces.find((w) => w.id === workspaceId)?.rootPath,
+            profileLabel: profiles.find((p) => p.id === profileId)?.label,
+            accountName: launch.accountId === "a1" ? "work" : launch.accountId === "c1" ? "cx" : null,
+            configDir: launch.configDir || null,
+            model: launch.model || null,
+          },
+        };
+      }
       case "rename_workspace": {
         const { id, name } = args as { id: string; name: string };
         workspaces = workspaces.map((w) => (w.id === id ? { ...w, name } : w));
@@ -109,6 +205,52 @@ beforeEach(() => {
         return [];
       case "list_conversations":
         return [];
+      case "list_accounts":
+        return [
+          { id: "a1", providerKind: "claudeCode", name: "work", configDir: "/home/u/claude-work", model: "opus", isDefault: true },
+          { id: "a2", providerKind: "claudeCode", name: "home", configDir: "/home/u/claude-home", model: null, isDefault: false },
+          { id: "c1", providerKind: "codex", name: "cx", configDir: "/home/u/codex-cx", model: null, isDefault: true },
+        ];
+      case "extension_support": {
+        const s = (args as { provider: string }).provider === "claudeCode" ? "supported" : "unknown";
+        return { installed: s, available: s, details: s, skills: "supported" };
+      }
+      case "installed_extensions": {
+        // Only account a1 ("work") has the lint plugin; a2 and the login have nothing.
+        const work = (args as { accountId: string | null }).accountId === "a1";
+        return {
+          home: "/home/u/claude-work",
+          plugins: work ? [{ id: "lint@market", version: "1.0.0", scope: "user", enabled: false, lastUpdated: null }] : [],
+          pluginsError: null,
+          skills: [
+            { name: "grill-me", description: "Ask", source: "account", origin: null },
+            { name: "review", description: null, source: "plugin", origin: "lint@market" },
+          ],
+        };
+      }
+      case "pick_folder":
+        return "/home/u/skills/tidy";
+      case "preview_skill":
+        return { name: "tidy", description: "Tidies code", files: 2, bytes: 2048, skillMd: "---\nname: tidy\n---" };
+      case "install_skill":
+        return "tidy";
+      case "available_plugins":
+        return [
+          { id: "lint@market", name: "lint", description: "Lints", marketplace: "market", installCount: 9 },
+          { id: "docs@market", name: "docs", description: "Writes docs", marketplace: "market", installCount: 3 },
+        ];
+      case "change_plugin":
+        return '{"ok":true}';
+      case "plugin_details":
+        return "Component inventory\n  Hooks (1)";
+      case "add_account":
+      case "remove_account":
+      case "list_models":
+        return (args as { provider: string }).provider === "codex"
+          ? [{ id: "gpt-test", displayName: "GPT Test", isDefault: true }]
+          : ["opus", "sonnet", "haiku"].map((id) => ({ id, displayName: id, isDefault: false }));
+      case "set_account_model":
+        return null;
     }
   });
 });
@@ -118,43 +260,33 @@ afterEach(() => {
   localStorage.clear();
 });
 
-test("first run opens Simple Mode: Chat, no terminal or folder wording, switchable", async () => {
-  localStorage.removeItem("mode");
+test.each([null, "simple"])("opens the developer workspace with any legacy mode preference (%s)", async (mode) => {
+  if (mode) localStorage.setItem("mode", mode);
   const user = userEvent.setup();
   render(<App />);
   const nav = screen.getByRole("navigation", { name: "Main" });
-  const items = [...nav.querySelectorAll("button")].map((b) => b.textContent?.trim());
-  expect(items).toEqual(["Chat", "Workspaces", "", "", ""]);
-  expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-  expect(await screen.findByText(/console\.anthropic\.com/)).toBeInTheDocument();
-  expect(document.body.textContent?.match(/.{30}\b(terminal|CLI|Git|PATH)\b.{30}/i)?.[0]).toBeUndefined();
+  expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("button", { name: "Terminal" })).toBeVisible();
+  expect(within(nav).queryByRole("button", { name: /Switch to (Simple|Advanced) Mode/ })).toBeNull();
+  expect(within(nav).queryByRole("button", { name: "Chat" })).toBeNull();
 
-  await user.click(screen.getByRole("button", { name: "Workspaces" }));
-  expect(screen.queryByLabelText("Folder path")).toBeNull();
-  expect(document.body.textContent?.match(/.{30}\b(terminal|folder|sandbox)\b.{30}/i)?.[0]).toBeUndefined();
-
-  const settings = screen.getByRole("button", { name: "Settings" });
-  const advanced = screen.getByRole("button", { name: "Switch to Advanced Mode" });
-  expect(settings.parentElement).toBe(advanced.parentElement);
-  advanced.focus();
-  await user.keyboard(" ");
-  expect(screen.getByRole("button", { name: "Switch to Simple Mode" })).toHaveFocus();
-  expect(screen.getByRole("button", { name: "Workspaces" })).toHaveAttribute("aria-current", "page");
-  expect(localStorage.getItem("mode")).toBe("advanced");
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  await user.click(screen.getByRole("button", { name: "Switch to Simple Mode" }));
-  expect(screen.getByRole("button", { name: "Chat" })).toHaveAttribute("aria-current", "page");
-  expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
-
-  const theme = screen.getByRole("button", { name: "Switch to light mode" });
+  const settings = within(nav).getByRole("button", { name: "Settings" });
+  const usage = within(nav).getByRole("button", { name: "Usage" });
+  const theme = within(nav).getByRole("button", { name: "Switch to light mode" });
+  expect(settings.nextElementSibling).toBe(usage);
+  expect(usage.textContent?.trim()).toBe("");
   expect(settings.parentElement).toBe(theme.parentElement);
-  expect(theme.textContent?.trim()).toBe("");
+
+  await user.click(settings);
+  await user.click(screen.getByRole("tab", { name: "General" }));
+  expect(screen.getByText("Remote sessions")).toBeVisible();
   await user.click(theme);
-  expect(screen.getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
+  expect(within(nav).getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
 });
 
 test("saving a key checks it without inference and reports the result in plain language", async () => {
   render(<App />);
+  await openSettings("Accounts");
   await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-test");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText(/The key works/)).toBeInTheDocument();
@@ -164,6 +296,7 @@ test("saving a key checks it without inference and reports the result in plain l
 
 test("API key is write-only: saved to the credential store, cleared from the form, never shown", async () => {
   render(<App />);
+  await openSettings("Accounts");
   const field = await screen.findByLabelText("Anthropic API key");
   expect(field).toHaveAttribute("type", "password");
   await userEvent.type(field, "sk-ant-test");
@@ -174,8 +307,9 @@ test("API key is write-only: saved to the credential store, cleared from the for
   expect(document.body.textContent).not.toContain("sk-ant-test");
 });
 
-test("overview shows found and missing providers without fake data", async () => {
+test("account setup shows found and missing providers without fake data", async () => {
   render(<App />);
+  await openSettings("Accounts");
   expect(await screen.findByText("Installed")).toBeInTheDocument();
   expect(screen.getByText("Not found")).toBeInTheDocument();
   expect(screen.getByText(/1\.0\.0 · \/bin\/claude/)).toBeInTheDocument();
@@ -184,6 +318,7 @@ test("overview shows found and missing providers without fake data", async () =>
 test("confirming an executable shows the confirmed path and capabilities", async () => {
   const user = userEvent.setup();
   render(<App />);
+  await openSettings("Accounts");
   expect(await screen.findAllByText(/Terminal launch: supported. Other capabilities unknown: 4/)).toHaveLength(2);
   await user.click(screen.getByRole("button", { name: "Confirm executable" }));
   expect(await screen.findByText("Confirmed executable: /real/claude")).toBeInTheDocument();
@@ -223,11 +358,48 @@ test("workspace create round-trips through typed IPC and surfaces errors", async
   });
 });
 
-test("planned sections show honest empty states", async () => {
+test("Overview shows named usage without credentials and Usage preserves the refreshed account metrics", async () => {
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Usage" }));
-  expect(screen.getByText(/No data is shown until a supported source exists/)).toBeInTheDocument();
+  const summary = screen.getByRole("region", { name: "Usage per account" });
+  expect(await within(summary).findByText("work")).toBeVisible();
+  expect(within(summary).getAllByText("Usage unavailable").length).toBeGreaterThanOrEqual(2);
+  expect(await within(summary).findByText("16 in · 4 out")).toBeVisible();
+  expect(screen.queryByLabelText("Anthropic API key")).toBeNull();
+  expect(calls.some((call) => call.cmd === "codex_usage")).toBe(false);
+  await user.click(within(summary).getByRole("button", { name: "Refresh usage for cx" }));
+  expect(await within(summary).findByRole("progressbar", { name: "5h usage" })).toBeVisible();
+  expect(calls).toContainEqual({ cmd: "codex_usage", args: { accountId: "c1" } });
+  const nav = screen.getByRole("navigation", { name: "Main" });
+  const usage = within(nav).getByRole("button", { name: "Usage" });
+  expect(within(nav).queryByRole("button", { name: "Skills" })).toBeNull();
+  await user.click(usage);
+  expect(await screen.findByText("Lifetime tokens: 12,345")).toBeVisible();
+  expect(screen.getByText("2026-12-06: 300 tokens")).toBeVisible();
+  expect(await screen.findByText(/1 of 2 replies reported tokens/)).toBeVisible();
+  usageError = { code: "IO", message: "Codex usage refresh timed out." };
+  await user.click(screen.getByRole("button", { name: "Refresh usage for cx" }));
+  expect(await screen.findByText("Stale")).toBeVisible();
+  expect(screen.getByRole("progressbar", { name: "5h usage" })).toBeVisible();
+  await user.click(within(nav).getByRole("button", { name: "Overview" }));
+  expect(await screen.findByText("Stale")).toBeVisible();
+  expect(screen.getByRole("progressbar", { name: "5h usage" })).toBeVisible();
+  await openSettings("General");
+  expect(screen.queryByLabelText("Anthropic API key")).toBeNull();
+});
+
+test("workspace rows scroll independently of the page title and create form", async () => {
+  workspaces = [folderWs];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+
+  const page = screen.getByRole("main");
+  const list = await within(page).findByRole("list", { name: "Workspaces" });
+  expect(page).toHaveClass("overflow-hidden");
+  expect(list).toHaveClass("overflow-y-auto");
+  expect(list).not.toContainElement(within(page).getByRole("heading", { name: "Workspaces" }));
+  expect(list).not.toContainElement(within(page).getByRole("form", { name: "Create workspace" }));
 });
 
 test("rename and remove use inline controls; removal states that files are kept", async () => {
@@ -251,14 +423,21 @@ test("rename and remove use inline controls; removal states that files are kept"
 test("sessions page re-attaches to a live session and shows history", async () => {
   workspaces = [{ ...folderWs }];
   profiles = [profile];
-  sessions = [rec("s2", "RUNNING"), rec("s1", "INTERRUPTED", null), rec("s0", "EXITED", 0)];
+  sessions = [{
+    ...rec("s2", "RUNNING"),
+    launch: { workspaceFolder: "/src/real-repo", profileLabel: "Claude Code", accountName: "session-account", configDir: null, model: "haiku" },
+  }, rec("s1", "INTERRUPTED", null), rec("s0", "EXITED", 0)];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  expect(await screen.findByText("Running (re-attached)")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
   expect(screen.queryByText("No active terminal")).toBeNull();
   expect(written).toContain("hello");
   expect(calls.find((c) => c.cmd === "attach_session")?.args).toMatchObject({ id: "s2" });
+  const details = screen.getByRole("banner", { name: "Session details" });
+  expect(within(details).getByText("/src/real-repo")).toBeVisible();
+  expect(within(details).getByText("session-account")).toBeVisible();
+  expect(within(details).getByText("haiku")).toBeVisible();
   const terminal = screen.getByLabelText("Terminal output");
   await user.click(screen.getByRole("button", { name: "History" }));
   expect(screen.getByText("Interrupted (app closed unexpectedly)")).toBeVisible();
@@ -276,9 +455,102 @@ test("sessions page re-attaches to a live session and shows history", async () =
   expect(screen.getByRole("button", { name: /Stop/ })).toBeEnabled();
   // The running session stays visible from other pages and links back to Sessions.
   await user.click(screen.getByRole("button", { name: "Overview" }));
-  const indicator = screen.getByRole("button", { name: "Running · Claude Code · Repo" });
+  const indicator = screen.getByRole("button", { name: "Idle, last active <1m ago · Claude Code · session-account · Repo" });
   await user.click(indicator);
-  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+});
+
+test("reports agent activity and sends one completion toast while another page is open", async () => {
+  workspaces = [folderWs];
+  profiles = [profile];
+  sessions = [{
+    ...rec("s2", "RUNNING"),
+    launch: { workspaceFolder: "/src/repo", profileLabel: "Claude Code", accountName: "work", configDir: null, model: "opus" },
+  }];
+  const user = userEvent.setup();
+  render(<App />);
+  const agents = screen.getByRole("region", { name: "Agents" });
+  await within(agents).findByRole("button", { name: "Idle, last active <1m ago · Claude Code · work · Repo" });
+
+  const attach = calls.find((call) => call.cmd === "attach_session")!.args as { onEvent: { onmessage: (message: unknown) => void } };
+  function screenOutput(text: string) {
+    const bytes = new TextEncoder().encode(text);
+    const frame = new Uint8Array(8 + bytes.length);
+    frame.set(bytes, 8);
+    act(() => attach.onEvent.onmessage(frame.buffer));
+  }
+  screenOutput("❯ ");
+  expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
+
+  screenOutput("✻ Thinking… (2s · esc to interrupt)\n❯ ");
+  expect(within(agents).getByRole("button", { name: "Working · Claude Code · work · Repo" })).toBeVisible();
+  screenOutput("Would you like to run this command?\n❯ ");
+  expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
+  screenOutput("✻ Thinking… (4s · esc to interrupt)\n❯ ");
+  screenOutput("Done.\n❯ ");
+  const toast = await screen.findByRole("region", { name: "Agent completion" });
+  expect(within(toast).getByText("Claude Code finished a turn")).toBeVisible();
+  expect(within(toast).getByText("Repo · work")).toBeVisible();
+  expect(within(agents).getByRole("button", { name: "Idle, last active <1m ago · Claude Code · work · Repo" })).toBeVisible();
+  screenOutput("Done.\n❯ ");
+  expect(screen.getAllByRole("region", { name: "Agent completion" })).toHaveLength(1);
+  await user.click(within(toast).getByRole("button", { name: "Open session" }));
+  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
+
+  screenOutput("✻ Thinking… (2s · esc to interrupt)\n❯ ");
+  const terminal = screen.getByLabelText("Terminal output");
+  act(() => terminalInputs.get(terminal)?.("\x03"));
+  screenOutput("❯ ");
+  await within(agents).findByRole("button", { name: "Idle, last active <1m ago · Claude Code · work · Repo" });
+  expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
+
+  screenOutput("✻ Thinking… (3s · esc to interrupt)\n❯ ");
+  screenOutput("❯ ");
+  act(() => attach.onEvent.onmessage({ kind: "exit", state: "EXITED", exitCode: 0 }));
+  expect(within(agents).getByText("No active agents")).toBeVisible();
+  expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
+});
+
+test("a new terminal tab opens a plain shell; starting an agent keeps the shell beside it", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await screen.findByRole("region", { name: "Split terminal pane" });
+  await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "w1", cwd: null }));
+  expect(screen.queryByText("No active terminal")).toBeNull();
+  expect(await screen.findByRole("tab", { name: "sub" })).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Start session" }));
+  const dialog = await screen.findByRole("dialog", { name: "Start session" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+  expect(screen.getByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
+  expect(screen.getByRole("separator", { name: "Resize panes" })).toHaveAttribute("aria-orientation", "vertical");
+  expect(calls.filter((c) => c.cmd === "start_shell")).toHaveLength(1);
+  expect(calls).not.toContainEqual({ cmd: "stop_session", args: { id: "shell-1" } });
+});
+
+test("shells re-attach after a webview reload instead of starting again", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  const first = render(<App />);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Terminal" }));
+  await waitFor(() => expect(sessionStorage.getItem("orkivo.shells.first")).toContain('"sid":"shell-1"'));
+  // A reload keeps sessionStorage but runs no React cleanup; simulate it by restoring the snapshot after unmount.
+  const snapshot = Object.fromEntries(Object.keys(sessionStorage).map((key) => [key, sessionStorage.getItem(key)!]));
+  first.unmount();
+  for (const [key, value] of Object.entries(snapshot)) sessionStorage.setItem(key, value);
+  calls = [];
+
+  render(<App />);
+  await userEvent.setup().click(screen.getByRole("button", { name: "Terminal" }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ cmd: "attach_session", args: expect.objectContaining({ id: "shell-1" }) })));
+  expect(calls.some((c) => c.cmd === "start_shell")).toBe(false);
+  expect(screen.getByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
 });
 
 test("changed executable on start offers re-confirmation", async () => {
@@ -287,10 +559,13 @@ test("changed executable on start offers re-confirmation", async () => {
   startError = { code: "EXECUTABLE_CHANGED", message: "executable changed since it was confirmed; confirm it again" };
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
   const startBtn = await screen.findByRole("button", { name: "Start session" });
   await vi.waitFor(() => expect(startBtn).toBeEnabled());
   await user.click(startBtn);
+  const dialog = await screen.findByRole("dialog", { name: "Start session" });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
   expect(await screen.findByText(/Failed: executable changed/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Re-confirm executable" }));
   expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
@@ -302,8 +577,9 @@ test("provider update on PATH is surfaced and can be adopted", async () => {
   profiles = [{ ...profile, executablePath: "/v/1", pathNow: "/v/2" }];
   const user = userEvent.setup();
   render(<App />);
+  await openSettings("Accounts");
   expect(await screen.findByText(/PATH now resolves to \/v\/2 \(likely an update\). Re-confirm/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
   await user.click(await screen.findByRole("button", { name: "Use new version" }));
   expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Use new version" })).toBeNull();
@@ -333,92 +609,199 @@ test("rename dialog is keyboard usable and returns focus to its trigger", async 
   await vi.waitFor(() => expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus());
 });
 
-test("sessions page shows the selection before start and state as text", async () => {
+test("sessions show details and state without inline selectors", async () => {
   workspaces = [{ ...folderWs }];
   profiles = [profile];
   sessions = [rec("s0", "FAILED")];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  expect(await screen.findByLabelText("Workspace")).toHaveValue("w1");
-  expect(screen.getByText("No active terminal")).toBeVisible();
-  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent(
-    "Will start Claude Code in Repo.",
-  );
-  expect(screen.getByText("Folder: /src/repo")).toBeInTheDocument();
-  expect(screen.getByText("Executable: /real/claude")).toBeInTheDocument();
-  expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  const details = screen.getByRole("banner", { name: "Session details" });
+  expect(await within(details).findByText("/src/repo")).toBeVisible();
+  expect(within(details).getByText("Claude Code")).toBeVisible();
+  const setup = screen.getByRole("region", { name: "Session setup" });
+  expect(within(setup).getByText("Not started")).toBeVisible();
+  expect(within(setup).queryByRole("combobox")).toBeNull();
+  // No agent yet: the tab is a plain shell.
+  expect(await screen.findByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
+  expect(screen.queryByText(/Will start|Folder: \/src\/repo|Executable: \/real\/claude/)).toBeNull();
   await user.click(screen.getByRole("button", { name: "History" }));
   expect(screen.getByText("Failed")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Close history" }));
   expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
   expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
-  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
 });
 
 const ws2 = { id: "w2", name: "Other", rootPath: "/src/other", category: null, createdAt: "", updatedAt: "" };
 
-test("Night Office finds a workspace and opens its terminal setup without launching", async () => {
-  workspaces = [{ ...folderWs }, { ...ws2 }];
+test("shows the running version and installs an available update only on request", async () => {
+  appRelease = { version: "0.1.0", canInstall: true };
+  const user = userEvent.setup();
+  render(<App />);
+  const nav = screen.getByRole("navigation", { name: "Main" });
+  expect(await within(nav).findByText("v0.0.1")).toBeVisible();
+  const toast = await screen.findByRole("region", { name: "Orkivo update" });
+  expect(nav).not.toContainElement(toast);
+  expect(within(toast).getByText("Orkivo v0.1.0 available")).toBeVisible();
+  expect(calls.some((call) => call.cmd === "install_app_update")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Update now" }));
+  expect(calls).toContainEqual({ cmd: "install_app_update", args: { version: "0.1.0" } });
+  expect(await screen.findByText("Update installed. Close and reopen Orkivo to use it.")).toBeVisible();
+});
+
+test("opens Orkivo Releases when the package cannot update in place", async () => {
+  appRelease = { version: "0.1.0", canInstall: false };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(await screen.findByRole("button", { name: "Open releases" }));
+  expect(calls.some((call) => call.cmd === "open_app_releases")).toBe(true);
+  expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+});
+
+test.each([null, { code: "UPDATE_FAILED", message: "No public Orkivo release is available." }])(
+  "keeps the release check quiet when there is no newer release (%j)",
+  async (error) => {
+    updateError = error;
+    render(<App />);
+    await act(async () => {});
+    expect(screen.getByText("v0.0.1")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Orkivo update" })).toBeNull();
+    expect(screen.queryByText(/No public Orkivo|Open releases|Check for updates/)).toBeNull();
+  },
+);
+
+test("Office switches at local day and night boundaries independently of the app theme", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(2026, 11, 6, 17, 59, 59));
+  try {
+    render(<App />);
+    await act(async () => {});
+    expect(screen.getByRole("region", { name: "Day Office" })).toHaveAttribute("data-office-period", "day");
+    expect(screen.getByText(/2026-12-06 17:59:59$/)).toHaveAttribute("datetime", "2026-12-06T17:59:59");
+    expect(document.documentElement).toHaveClass("dark");
+
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByRole("region", { name: "Night Office" })).toHaveAttribute("data-office-period", "night");
+    expect(screen.getByText(/2026-12-06 18:00:00$/)).toBeVisible();
+    expect(document.documentElement).toHaveClass("dark");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to light mode" }));
+    expect(screen.getByRole("region", { name: "Night Office" })).toBeVisible();
+    expect(document.documentElement).not.toHaveClass("dark");
+
+    vi.setSystemTime(new Date(2026, 11, 7, 6));
+    fireEvent(window, new Event("focus"));
+    expect(screen.getByRole("region", { name: "Day Office" })).toBeVisible();
+    expect(screen.getByText(/2026-12-07 06:00:00$/)).toBeVisible();
+    expect(document.documentElement).not.toHaveClass("dark");
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+  }
+});
+
+test("clicking a workspace in Office opens the launch modal and Start launches that workspace", async () => {
+  workspaces = [folderWs, ws2];
   profiles = [profile];
   const user = userEvent.setup();
   render(<App />);
-  const search = await screen.findByRole("searchbox", { name: "Find workspace" });
-  await user.type(search, "other");
+  await user.type(await screen.findByRole("searchbox", { name: "Find workspace" }), "other");
   expect(screen.queryByRole("button", { name: /^Repo/ })).toBeNull();
   await user.click(screen.getByRole("button", { name: /^Other/ }));
-  expect(await screen.findByLabelText("Workspace")).toHaveValue("w2");
+  const modal = await screen.findByRole("dialog", { name: "Start session" });
+  expect(within(modal).getByText("Other")).toBeVisible();
+  expect(await within(modal).findByLabelText("Account")).toHaveValue("a1");
   expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
+  expect(within(modal).queryByRole("checkbox", { name: /Collect Claude usage/ })).toBeNull();
+  await waitFor(() => expect(within(modal).getByLabelText("Model")).toBeEnabled());
+  await user.selectOptions(within(modal).getByLabelText("Model"), "haiku");
+  await user.click(within(modal).getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({
+    workspaceId: "w2", profileId: "p1", launch: { model: "haiku", collectClaudeUsage: true },
+  }));
+  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
 });
 
-test("Start session on a workspace preselects it in Sessions without launching", async () => {
+test("workspace session modal preselects the default account and model and launches on Start", async () => {
   workspaces = [{ ...folderWs }, { ...ws2 }, { id: "w3", name: "Notes", rootPath: null, category: null, createdAt: "", updatedAt: "" }];
   profiles = [profile];
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
   await screen.findByText("/src/other");
-  // Only workspaces with a folder get the action; the one without explains how to add a folder.
   expect(screen.getAllByRole("button", { name: "Start session" })).toHaveLength(2);
   expect(screen.getByText(/Terminal sessions need a folder/)).toBeInTheDocument();
 
   await user.click(screen.getAllByRole("button", { name: "Start session" })[1]);
-  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
-  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
-  expect(screen.getByLabelText("Workspace")).toHaveValue("w2");
-  expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Start session" })).toHaveFocus());
+  let modal = await screen.findByRole("dialog", { name: "Start session" });
+  expect(await within(modal).findByLabelText("Account")).toHaveValue("a1");
+  const model = within(modal).getByRole<HTMLSelectElement>("combobox", { name: "Model" });
+  expect(model.selectedOptions[0]).toHaveTextContent("Account default (opus)");
+  expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
+  await user.click(within(modal).getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog", { name: "Start session" })).toBeNull();
+  expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
 
-  // Leaving and returning keeps the selection.
-  await user.click(screen.getByRole("button", { name: "Overview" }));
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  await vi.waitFor(() => expect(screen.getByLabelText("Workspace")).toHaveValue("w2"));
-
-  screen.getByRole("button", { name: "Start session" }).focus();
-  await user.keyboard("{Enter}");
-  expect(calls.find((c) => c.cmd === "start_session")?.args).toMatchObject({ workspaceId: "w2", profileId: "p1" });
-  await user.click(await screen.findByRole("button", { name: /Stop/ }));
-  expect(calls.find((c) => c.cmd === "stop_session")?.args).toEqual({ id: "s9" });
+  await user.click(screen.getAllByRole("button", { name: "Start session" })[1]);
+  modal = await screen.findByRole("dialog", { name: "Start session" });
+  await user.click(await within(modal).findByRole("button", { name: "Start" }));
+  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  await waitFor(() => expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1));
+  expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({
+    workspaceId: "w2", profileId: "p1", launch: { configDir: "/home/u/claude-work", model: "opus" },
+  });
+  const details = await screen.findByRole("banner", { name: "Session details" });
+  for (const text of ["Other", "/src/other", "Claude Code", "work", "opus"]) {
+    expect(within(details).getByText(text)).toBeVisible();
+  }
+  for (const name of ["Files", "Changes", "History"]) {
+    expect(within(details).getByRole("button", { name })).toBeVisible();
+  }
+  await waitFor(() => expect(calls).toContainEqual({ cmd: "resize_session", args: { id: "s9", rows: 20, cols: 80 } }));
+  await user.click(await screen.findByRole("button", { name: "Stop" }));
+  expect(calls.find((call) => call.cmd === "stop_session")?.args).toEqual({ id: "s9" });
 });
 
-test("unconfirmed provider links to the confirm flow and keeps the workspace choice", async () => {
-  workspaces = [{ ...folderWs }, { ...ws2 }];
+test("workspace session modal passes a selected Codex profile and model to the terminal", async () => {
+  workspaces = [folderWs];
+  profiles = [profile, { ...profile, id: "p2", providerKind: "codex", label: "Codex CLI" }];
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
-  await user.click((await screen.findAllByRole("button", { name: "Start session" }))[1]);
-  expect(await screen.findByText(/No provider confirmed yet/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled();
-  // Focus goes to the first available action instead of the disabled Start button.
-  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Confirm executable" })).toHaveFocus());
+  await user.click(await screen.findByRole("button", { name: "Start session" }));
+  const modal = await screen.findByRole("dialog", { name: "Start session" });
+  await user.selectOptions(await within(modal).findByLabelText("Provider"), "p2");
+  expect(within(modal).getByLabelText("Account")).toHaveValue("c1");
+  const model = within(modal).getByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(model).toBeEnabled());
+  expect(within(model).getByRole("option", { name: "GPT Test (gpt-test) · default" })).toBeInTheDocument();
+  expect(calls).toContainEqual({ cmd: "list_models", args: { provider: "codex", accountId: "c1" } });
+  await user.selectOptions(model, "gpt-test");
+  await user.click(within(modal).getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({
+    workspaceId: "w1", profileId: "p2", launch: { configDir: "/home/u/codex-cx", model: "gpt-test" },
+  }));
+  await user.click(screen.getByRole("button", { name: "Overview" }));
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1);
+});
 
-  await user.keyboard("{Enter}");
-  expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-  await user.click(await screen.findByRole("button", { name: "Confirm executable" }));
-  await screen.findByText("Confirmed executable: /real/claude");
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
+test("workspace session modal links to executable confirmation when no profile is available", async () => {
+  workspaces = [folderWs];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  await user.click(await screen.findByRole("button", { name: "Start session" }));
+  const modal = await screen.findByRole("dialog", { name: "Start session" });
+  expect(await within(modal).findByText("No provider confirmed yet.")).toBeVisible();
+  expect(within(modal).getByRole("button", { name: "Start" })).toBeDisabled();
+  await user.click(within(modal).getByRole("button", { name: "Confirm executable" }));
+  expect(screen.getByRole("button", { name: "Settings" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("tab", { name: "Accounts" })).toHaveAttribute("aria-selected", "true");
+  expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
 });
 
 test("a start request for another workspace never interrupts the running session", async () => {
@@ -426,15 +809,15 @@ test("a start request for another workspace never interrupts the running session
   profiles = [profile];
   sessions = [rec("s2", "RUNNING")];
   const user = userEvent.setup();
-  render(<App />);
+  render(<StrictMode><App /></StrictMode>);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
   await user.click((await screen.findAllByRole("button", { name: "Start session" }))[1]);
-  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
-  expect(calls.some((c) => c.cmd === "stop_session" || c.cmd === "start_session")).toBe(false);
+  const modal = await screen.findByRole("dialog", { name: "Start session" });
+  await within(modal).findByLabelText("Account");
+  expect(calls.some((call) => call.cmd === "stop_session" || call.cmd === "start_session")).toBe(false);
 
-  await user.click(screen.getByRole("button", { name: "Start session" }));
-  const startCall = calls.find((c) => c.cmd === "start_session");
-  expect(startCall?.args).toMatchObject({ workspaceId: "w2" });
+  await user.click(within(modal).getByRole("button", { name: "Start" }));
+  await waitFor(() => expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({ workspaceId: "w2" }));
   await user.click(await screen.findByRole("tab", { name: "Claude Code · Repo" }));
   await user.click(screen.getByRole("button", { name: /Stop/ }));
   expect(calls.find((c) => c.cmd === "stop_session")?.args).toEqual({ id: "s2" });
@@ -450,62 +833,152 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   workspaces = [folderWs];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
   await user.click(await screen.findByRole("button", { name: "Files" }));
   expect(await screen.findByRole("dialog", { name: "Workspace files" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: "docs" }));
   expect(await screen.findByText("note.md")).toBeVisible();
   expect(calls).toContainEqual({ cmd: "list_workspace_files", args: { workspaceId: "w1", path: "docs" } });
+  await user.click(screen.getByRole("button", { name: "View note.md" }));
+  expect(await screen.findByLabelText("Contents of docs/note.md")).toHaveTextContent("1# Note2hello");
 
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Changes" }));
   expect(await screen.findByRole("dialog", { name: "Workspace changes" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: /docs\/note.md/ }));
-  expect(await screen.findByText(/old[\s\S]*new/)).toBeVisible();
+  expect(await screen.findByLabelText("Diff")).toHaveTextContent("-old+new");
   expect(calls).toContainEqual({ cmd: "workspace_change_diff", args: { workspaceId: "w1", path: "docs/note.md" } });
 });
 
-test("split panes keep independent sessions while changing orientation", async () => {
+test("splits open new shells in the selected pane's folder, also from the right-click menu", async () => {
   workspaces = [folderWs, ws2];
   profiles = [profile];
   sessions = [rec("s2", "RUNNING")];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  const primary = await screen.findByRole("region", { name: "Primary terminal pane" });
-  await within(primary).findByText("Running (re-attached)");
+  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await screen.findByRole("button", { name: "Stop" });
+  expect(screen.queryByText("Running")).toBeNull();
+  expect(await screen.findByTitle("Git branch: main")).toBeVisible();
 
-  const right = screen.getByRole("button", { name: "Split terminal right" });
-  await user.click(right);
-  expect(right).toHaveAttribute("aria-pressed", "true");
-  const second = screen.getByRole("region", { name: "Split terminal pane" });
-  const select = await within(second).findByLabelText("Workspace");
-  await user.selectOptions(select, "w2");
-  await user.click(within(second).getByRole("button", { name: "Start session" }));
-  await within(second).findByRole("button", { name: "Stop" });
+  await user.click(screen.getByRole("button", { name: "Split terminal right" }));
+  await waitFor(() => expect(screen.getAllByRole("region", { name: "Split terminal pane" })).toHaveLength(1));
+  expect(calls).toContainEqual({ cmd: "session_cwd", args: { id: "s2" } });
+  await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "w1", cwd: "/repo/sub" }));
 
-  const down = screen.getByRole("button", { name: "Split terminal down" });
-  await user.click(down);
-  expect(down).toHaveAttribute("aria-pressed", "true");
-  expect(screen.getByRole("region", { name: "Split terminal pane" })).toBe(second);
-  expect(screen.getByRole("button", { name: "Close split pane" })).toBeDisabled();
-  await user.click(within(second).getByRole("button", { name: "Stop" }));
-  await user.click(within(primary).getByRole("button", { name: "Stop" }));
-  expect(calls.filter((call) => call.cmd === "stop_session").map((call) => call.args))
-    .toEqual([{ id: "s9" }, { id: "s2" }]);
-  expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1);
+  fireEvent.contextMenu(screen.getAllByRole("region", { name: "Split terminal pane" })[0]);
+  await user.click(screen.getByRole("menuitem", { name: "Split down" }));
+  await waitFor(() => expect(screen.getAllByRole("region", { name: "Split terminal pane" })).toHaveLength(2));
+  expect(calls).toContainEqual({ cmd: "session_cwd", args: { id: "shell-1" } });
+  // Splitting a shell pane keeps that shell running.
+  expect(calls.filter((c) => c.cmd === "start_shell")).toHaveLength(2);
+  expect(calls).not.toContainEqual({ cmd: "stop_session", args: { id: "shell-1" } });
+  const divider = screen.getAllByRole("separator", { name: "Resize panes" })[0];
+  divider.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(divider).toHaveAttribute("aria-valuenow", "55");
+
+  await user.click(screen.getByRole("button", { name: "Close split pane" }));
+  await waitFor(() => expect(screen.getAllByRole("region", { name: "Split terminal pane" })).toHaveLength(1));
+  expect(calls).toContainEqual({ cmd: "stop_session", args: { id: "shell-2" } });
+  expect(calls.filter((call) => call.cmd === "attach_session")).toHaveLength(1);
 });
 
-test("a running session is private until shared", async () => {
-  workspaces = [{ ...folderWs }];
-  profiles = [profile];
-  sessions = [rec("s2", "RUNNING")];
+test("Accounts: adds, sets model and removes accounts", async () => {
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Sessions" }));
-  const share = await screen.findByRole("button", { name: "Share" });
-  expect(share).toHaveAttribute("aria-pressed", "false");
-  await user.click(share);
-  expect(calls.find((c) => c.cmd === "set_session_shared")?.args).toEqual({ id: "s2", shared: true });
-  expect(await screen.findByRole("button", { name: "Shared" })).toHaveAttribute("aria-pressed", "true");
+  await openSettings("Accounts");
+  expect(await screen.findByText("/home/u/claude-work")).toBeInTheDocument();
+  expect(screen.getByText("/home/u/codex-cx")).toBeInTheDocument();
+  expect(screen.queryByLabelText("Model for cx")).toBeNull();
+  await user.type(screen.getByLabelText("Account name"), "home");
+  await user.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(calls).toContainEqual({ cmd: "add_account", args: { provider: "claudeCode", name: "home", configDir: null } }));
+  await waitFor(() => expect(screen.getByLabelText("Model for work")).toBeEnabled());
+  await user.selectOptions(screen.getByLabelText("Model for work"), "haiku");
+  await waitFor(() => expect(calls).toContainEqual({ cmd: "set_account_model", args: { id: "a1", model: "haiku" } }));
+  await user.click(screen.getByRole("button", { name: "Remove work" }));
+  await user.click(screen.getByRole("button", { name: "Confirm remove" }));
+  await waitFor(() => expect(calls).toContainEqual({ cmd: "remove_account", args: { id: "a1" } }));
+});
+
+test("Plugins: installed, details and searchable catalog per provider account", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await openSettings("Plugins");
+  expect(await screen.findByText("lint@market")).toBeInTheDocument();
+  expect(calls).toContainEqual({ cmd: "installed_extensions", args: { provider: "claudeCode", accountId: "a1" } });
+  await user.click(screen.getByRole("button", { name: "Details" }));
+  expect(await screen.findByLabelText("Details of lint@market")).toHaveTextContent("Hooks (1)");
+  await user.click(screen.getByRole("tab", { name: "Available" }));
+  await user.type(await screen.findByLabelText("Search plugins"), "docs");
+  expect(await screen.findByText("Writes docs")).toBeInTheDocument();
+  expect(screen.queryByText("Lints")).toBeNull();
+
+  await user.click(screen.getByRole("tab", { name: "Codex CLI" }));
+  expect(await screen.findByText(/cannot list Codex CLI plugins yet/)).toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "Available" })).toBeNull();
+});
+
+test("Skills: grouped by where they come from", async () => {
+  render(<App />);
+  await openSettings("Skills");
+  const account = await screen.findByRole("list", { name: "Account Skills" });
+  expect(within(account).getByText("grill-me")).toBeInTheDocument();
+  expect(within(screen.getByRole("list", { name: "From plugins" })).getByText("lint@market")).toBeInTheDocument();
+});
+
+test("Plugins: changes need confirmation and chosen accounts, install needs code approval", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await openSettings("Plugins");
+  await user.click(await screen.findByRole("button", { name: "Remove lint@market" }));
+  let dialog = screen.getByRole("alertdialog", { name: "Confirm plugin change" });
+  // The selected account is the default target; others can be added, missing ones are skipped.
+  expect(within(dialog).getByRole("checkbox", { name: /work/ })).toBeChecked();
+  await user.click(within(dialog).getByRole("button", { name: "All accounts" }));
+  expect(within(dialog).getByRole("checkbox", { name: /home — not installed, skipped/ })).toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: /Claude Code login/ })).not.toBeChecked();
+  expect(calls.some((c) => c.cmd === "change_plugin")).toBe(false);
+  await user.click(within(dialog).getByRole("button", { name: "Remove (1)" }));
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      cmd: "change_plugin",
+      args: { provider: "claudeCode", accountId: "a1", action: "uninstall", pluginId: "lint@market", approveCode: false },
+    }),
+  );
+  expect(await screen.findByRole("list", { name: "Results" })).toHaveTextContent("work");
+
+  // Compare: install on the accounts that lack it, after approving code.
+  await user.click(screen.getByRole("tab", { name: "Compare accounts" }));
+  expect(await screen.findByLabelText("lint@market in work")).toHaveTextContent("off");
+  expect(screen.getByLabelText("lint@market in home")).toHaveTextContent("–");
+  await user.click(screen.getByRole("button", { name: "Install on missing (1)" }));
+  dialog = screen.getByRole("alertdialog");
+  expect(within(dialog).getByRole("checkbox", { name: /home/ })).toBeChecked();
+  const confirm = within(dialog).getByRole("button", { name: "Install (1)" });
+  expect(confirm).toBeDisabled();
+  await user.click(within(dialog).getByRole("checkbox", { name: /may run code/ }));
+  await user.click(confirm);
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      cmd: "change_plugin",
+      args: { provider: "claudeCode", accountId: "a2", action: "install", pluginId: "lint@market", approveCode: true },
+    }),
+  );
+});
+
+test("Skills: install a picked folder into chosen accounts", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await openSettings("Skills");
+  await user.click(await screen.findByRole("button", { name: "Choose skill folder…" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Confirm skill install" });
+  expect(dialog).toHaveTextContent("Install tidy (2 files, 2 KiB)?");
+  await user.click(within(dialog).getByRole("button", { name: "All accounts" }));
+  await user.click(within(dialog).getByRole("button", { name: "Install (2)" }));
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "install_skill").map((c) => c.args)).toEqual([
+    { provider: "claudeCode", accountId: "a1", sourceDir: "/home/u/skills/tidy" },
+    { provider: "claudeCode", accountId: "a2", sourceDir: "/home/u/skills/tidy" },
+  ]));
 });
