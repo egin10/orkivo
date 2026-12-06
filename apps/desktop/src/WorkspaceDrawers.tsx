@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, File, Folder, FolderTree, GitBranch, Link2, RefreshCw } from "lucide-react";
+import { ArrowLeft, File, Folder, FolderTree, GitBranch, Link2, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CodeView, DiffView } from "@/CodeView";
 import { SideDrawer } from "@/components/ui/history-drawer";
@@ -36,7 +36,7 @@ export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach, session
 
   return (
     <>
-      <SideDrawer title="Workspace files" label="Files" icon={<FolderTree aria-hidden />}
+      <SideDrawer wide title="Workspace files" label="Files" icon={<FolderTree aria-hidden />}
         open={drawer === "files"} onOpenChange={(open) => openDrawer(open ? "files" : null)}>
         {drawer === "files" && (workspace?.rootPath
           ? <Files key={`${workspace.id}:${pane.sid}`} workspace={workspace} sessionId={pane.sid} title={pane.name || workspace.name} onAttach={onAttach && ((path) => {
@@ -62,6 +62,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
   const [listing, setListing] = useState<WorkspaceDirectory | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
   useEffect(() => {
     let active = true;
     api.listWorkspaceFiles(workspace.id, path, sessionId).then(
@@ -74,50 +75,73 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
     setListing(null);
     setError("");
     setPath(next);
+    setQuery("");
   };
-  if (open) return <FileView workspace={workspace} sessionId={sessionId} title={title} path={open} onBack={() => setOpen(null)} />;
+  const shown = listing?.entries.filter((entry) => entry.name.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
   return (
-    <div className="grid gap-3">
-      <div className="flex items-center gap-2">
-        <Button variant="outline" size="icon" aria-label="Parent directory" disabled={!path}
-          onClick={() => navigate(path.split("/").slice(0, -1).join("/"))}><ArrowLeft aria-hidden /></Button>
-        <p className="break-all font-mono text-sm">{title}{path ? ` / ${path}` : ""}</p>
+    <div className="grid h-full min-h-0 grid-cols-[minmax(14rem,22rem)_minmax(0,1fr)] gap-4">
+      <div className="flex min-h-0 flex-col border-2">
+        <div className="flex shrink-0 flex-col gap-2 border-b-2 bg-popover p-2">
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="icon" aria-label="Parent directory" disabled={!path}
+              onClick={() => navigate(path.split("/").slice(0, -1).join("/"))}><ArrowLeft aria-hidden /></Button>
+            <p className="min-w-0 break-all font-mono text-sm">{title}{path ? ` / ${path}` : ""}</p>
+          </div>
+          <SearchField label="Search files" value={query} onChange={setQuery} />
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          {error && <p role="alert" className="p-2 text-sm text-destructive">{error}</p>}
+          {!error && !listing && <p role="status" className="p-2 text-sm text-muted-foreground">Loading files…</p>}
+          {listing?.entries.length === 0 && <p className="p-2 text-sm text-muted-foreground">This folder is empty.</p>}
+          {listing && listing.entries.length > 0 && shown.length === 0 && <p className="p-2 text-sm text-muted-foreground">No matches.</p>}
+          {listing && (
+            <ul className="w-max min-w-full divide-y">
+              {shown.map((entry) => {
+                const full = path ? `${path}/${entry.name}` : entry.name;
+                const item = "w-full justify-start whitespace-nowrap";
+                return (
+                  <li key={entry.name}>
+                    {entry.kind === "directory" ? (
+                      <Button variant="ghost" className={item} onClick={() => navigate(full)}>
+                        <Folder aria-hidden /> {entry.name}
+                      </Button>
+                    ) : entry.kind === "file" && onAttach ? (
+                      <Button variant="ghost" className={item} aria-label={`Review ${entry.name} as attachment`} onClick={() => onAttach(full)}>
+                        <File aria-hidden /> {entry.name}
+                      </Button>
+                    ) : entry.kind === "file" ? (
+                      <Button variant="ghost" aria-pressed={open === full} className={`${item} aria-pressed:bg-accent`} aria-label={`View ${entry.name}`}
+                        onClick={() => setOpen(full)}>
+                        <File aria-hidden /> {entry.name}
+                      </Button>
+                    ) : (
+                      <span className="flex items-center gap-2 whitespace-nowrap px-2.5 py-2 text-sm">
+                        {entry.kind === "link" ? <Link2 aria-hidden className="size-4 shrink-0" /> : <File aria-hidden className="size-4 shrink-0" />}
+                        {entry.name}
+                        {entry.kind === "link" && <span className="text-xs text-muted-foreground">Link</span>}
+                      </span>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {listing?.truncated && <p className="p-2 text-xs text-muted-foreground">Showing up to 500 directory entries.</p>}
+        </div>
       </div>
-      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {!error && !listing && <p role="status" className="text-sm text-muted-foreground">Loading files…</p>}
-      {listing?.entries.length === 0 && <p className="text-sm text-muted-foreground">This folder is empty.</p>}
-      {listing && (
-        <ul className="divide-y border-y">
-          {listing.entries.map((entry) => (
-            <li key={entry.name}>
-              {entry.kind === "directory" ? (
-                <Button variant="ghost" className="w-full justify-start"
-                  onClick={() => navigate(path ? `${path}/${entry.name}` : entry.name)}>
-                  <Folder aria-hidden /> <span className="truncate">{entry.name}</span>
-                </Button>
-              ) : entry.kind === "file" && onAttach ? (
-                <Button variant="ghost" className="w-full justify-start"
-                  aria-label={`Review ${entry.name} as attachment`}
-                  onClick={() => onAttach(path ? `${path}/${entry.name}` : entry.name)}>
-                  <File aria-hidden /> <span className="truncate">{entry.name}</span>
-                </Button>
-              ) : entry.kind === "file" ? (
-                <Button variant="ghost" className="w-full justify-start" aria-label={`View ${entry.name}`}
-                  onClick={() => setOpen(path ? `${path}/${entry.name}` : entry.name)}>
-                  <File aria-hidden /> <span className="truncate">{entry.name}</span>
-                </Button>
-              ) : (
-                <span className="flex items-center gap-2 px-2.5 py-2 text-sm">
-                  {entry.kind === "link" ? <Link2 aria-hidden className="size-4 shrink-0" /> : <File aria-hidden className="size-4 shrink-0" />}
-                  <span className="min-w-0 break-all">{entry.name}</span>
-                  {entry.kind === "link" && <span className="text-xs text-muted-foreground">Link</span>}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {listing?.truncated && <p className="text-xs text-muted-foreground">Showing up to 500 directory entries.</p>}
+      {open
+        ? <section aria-label="Selected file" className="flex min-h-0 min-w-0 flex-col"><FileContent workspace={workspace} sessionId={sessionId} title={title} path={open} /></section>
+        : <p className="border-2 border-dashed p-3 text-sm text-muted-foreground">Select a file to view it.</p>}
+    </div>
+  );
+}
+
+function SearchField({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <div className="relative">
+      <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <input type="search" aria-label={label} placeholder={label} value={value} onChange={(e) => onChange(e.target.value)}
+        className="h-7 w-full border-2 border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring" />
     </div>
   );
 }
@@ -125,6 +149,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
 function Changes({ workspace, sessionId, title }: Source) {
   const [items, setItems] = useState<WorkspaceChange[] | null>();
   const [selected, setSelected] = useState<WorkspaceChange | null>(null);
+  const [query, setQuery] = useState("");
   const [diff, setDiff] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [diffError, setDiffError] = useState("");
@@ -149,7 +174,8 @@ function Changes({ workspace, sessionId, title }: Source) {
 
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(12rem,20rem)_minmax(0,1fr)] gap-4">
-    <div className="grid min-h-0 content-start gap-3 overflow-y-auto">
+    <div className="flex min-h-0 flex-col border-2">
+      <div className="flex shrink-0 flex-col gap-2 border-b-2 bg-popover p-2">
       <div className="flex items-center justify-between gap-2">
         <p className="min-w-0 break-all font-mono text-sm">{title}</p>
         <Button variant="outline" size="icon" aria-label="Refresh changes" onClick={() => {
@@ -161,13 +187,16 @@ function Changes({ workspace, sessionId, title }: Source) {
           setRevision((current) => current + 1);
         }}><RefreshCw aria-hidden /></Button>
       </div>
+      <SearchField label="Search changes" value={query} onChange={setQuery} />
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto">
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {!error && items === undefined && <p role="status" className="text-sm text-muted-foreground">Loading changes…</p>}
-      {items === null && <p className="text-sm text-muted-foreground">This workspace is not in a Git working tree.</p>}
-      {items?.length === 0 && <p className="text-sm text-muted-foreground">No changes in this workspace.</p>}
+      {!error && items === undefined && <p role="status" className="p-2 text-sm text-muted-foreground">Loading changes…</p>}
+      {items === null && <p className="p-2 text-sm text-muted-foreground">This workspace is not in a Git working tree.</p>}
+      {items?.length === 0 && <p className="p-2 text-sm text-muted-foreground">No changes in this workspace.</p>}
       {items && items.length > 0 && (
-        <ul className="divide-y border-y">
-          {items.map((item) => (
+        <ul className="w-max min-w-full divide-y">
+          {items.filter((item) => item.path.toLowerCase().includes(query.trim().toLowerCase())).map((item) => (
             <li key={item.path}>
               <Button variant="ghost" aria-pressed={selected === item} className="w-full justify-start aria-pressed:bg-accent" onClick={() => {
                 if (selected === item) return;
@@ -176,12 +205,13 @@ function Changes({ workspace, sessionId, title }: Source) {
                 setSelected(item);
               }}>
                 <span className="shrink-0 whitespace-pre font-mono text-xs text-muted-foreground">{item.status}</span>
-                <span className="truncate">{item.path}</span>
+                <span className="whitespace-nowrap">{item.path}</span>
               </Button>
             </li>
           ))}
         </ul>
       )}
+      </div>
     </div>
       {selected ? (
         <section aria-label="Selected change" className="flex min-h-0 min-w-0 flex-col gap-2 border-2 p-3">
@@ -199,18 +229,6 @@ function Changes({ workspace, sessionId, title }: Source) {
 }
 
 /** Read-only file viewer: text only, up to 1 MiB, confined to the workspace folder by the backend. */
-function FileView({ workspace, sessionId, title, path, onBack }: Source & { path: string; onBack: () => void }) {
-  return (
-    <div className="grid min-w-0 gap-3">
-      <div className="flex items-center gap-2">
-        <Button variant="outline" size="icon" aria-label="Back to files" onClick={onBack}><ArrowLeft aria-hidden /></Button>
-        <p className="min-w-0 break-all font-mono text-sm">{title} / {path}</p>
-      </div>
-      <FileContent workspace={workspace} sessionId={sessionId} title={title} path={path} />
-    </div>
-  );
-}
-
 function FileContent({ workspace, sessionId, path, note }: Source & { path: string; note?: string }) {
   const [file, setFile] = useState<{ path: string; value: AttachmentPreview | string } | null>(null);
   useEffect(() => {

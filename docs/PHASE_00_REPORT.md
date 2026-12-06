@@ -1,7 +1,7 @@
 # Orkivo — Phase 00 / Sprint 01 Report
 
 Date: 2026-12-05, gate closed 2026-12-06 · Gate candidate SHA: `259ec87` (CI run 47549291567) · Environment: CachyOS Linux 7.3.6, x86_64, Wayland + XWayland · Rust 1.100.1 · Node 26.14.0 / npm 12.2.3 · WebKitGTK 4.1
-Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). After human approval, the repo was initialized and pushed to `github.com/egin10/orkivo` (private) on 2026-12-05.
+Workflow: Backend → Frontend → QA, performed **sequentially by one agent** (no delegation used). After human approval, the repo was initialized and pushed to `github.com/egin10/orkivo` on 2026-12-05.
 
 ## 1. Implementation summary
 - Cargo workspace with `crates/orkivo-core`, which has no Tauri dependency (`cargo tree` confirms), and `apps/desktop/src-tauri`.

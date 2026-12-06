@@ -3,7 +3,7 @@
 Status: Agreed architectural direction. Detailed contracts and implementation remain subject to phase approval.
 
 ## Decisions
-Rust core + Tauri 2 desktop, React frontend, SQLite local store. Modular monolith, no cloud dependency for MVP. New repository separate from an external CLI; integration via explicit executable adapter if useful and licensed. No rewrite by default. Cargo workspace with modules first, extract crates only when meaningful.
+Rust core + Tauri 2 desktop, React frontend, SQLite local store. Modular monolith, no cloud dependency for MVP. No rewrite by default. Cargo workspace with modules first, extract crates only when meaningful.
 
 ```mermaid
 flowchart TD
@@ -42,7 +42,7 @@ Provider adapter: detect/version, capabilities, validated launch specification, 
 
 The developer workspace uses the shared Session and connection profile services. The local profile registry stores stable IDs, provider kind, labels, default selection and nonsecret configuration references. One provider can have several profiles. The provider adapter produces the validated launch specification and supplies the supported native authentication and inventory operations. The session records the resolved profile and model at launch. Changing a default affects future sessions. Each authenticated profile uses its own validated provider state and credential scope. Credentials stay with the provider CLI or its supported store.
 
-For Claude Code, use a profile-specific `CLAUDE_CONFIG_DIR`. For Codex, validate separate `CODEX_HOME` directories and the configured credential store through the PTY path. an external CLI may expose externally managed profiles as explicit references. Core account semantics and provider capability detection are independent of external CLI. See [ADR 0013](adr/0013-open-source-provider-profiles.md).
+For Claude Code, use a profile-specific `CLAUDE_CONFIG_DIR`. For Codex, validate separate `CODEX_HOME` directories and the configured credential store through the PTY path. See [ADR 0013](adr/0013-open-source-provider-profiles.md).
 
 Workspace service: stable UUID, display name, optional canonical local directory, optional category/Git metadata. Validate existence/access at launch; directory selection is not a sandbox. Never auto-delete files. Profile service stores references to instructions and capability-specific settings; no plaintext secrets.
 

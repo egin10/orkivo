@@ -23,7 +23,7 @@ Later milestones depend on demonstrated demand. Phase numbers describe sequence 
 1. Validate Claude Code with two local logins in separate profile directories. Validate Codex CLI over PTY next. Start both profiles concurrently, confirm the selected identity after restart and resume, and verify that re-login, logout and unregister affect only the target profile as applicable. Confirm that changing the default affects only future launches.
 2. Validate both Skills and Plugins views against the provider's installed state for those profiles. Exercise different installations, shared scope, a verified empty profile, and failed or unsupported inventory. Confirm that imports alone do not appear as installed.
 3. Verify read-only preview, explicit hook approval, targeted apply, inventory refresh and per-profile results after partial failure. Confirm retry and protection of personal extensions.
-4. Validate the supported flow with and without external CLI where applicable. Publish a provider and platform capability matrix based on native evidence.
+4. Publish a provider and platform capability matrix based on native evidence.
 
 Orkivo is MIT-licensed. Review third-party redistribution rights before the first public release and obtain explicit approval for remote visibility changes or publication.
 

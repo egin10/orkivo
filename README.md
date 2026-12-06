@@ -13,7 +13,7 @@ Orkivo is a local-first desktop workspace for developers working with CLI agents
 
 Accounts are named profiles per provider, signed in through the provider CLI. A session uses the account and model chosen at launch; model lists come from the provider. Plugins and Skills are grouped by provider and account. See the [acceptance gates](docs/ROADMAP.md#core-accounts-and-installed-extensions) for required validation.
 
-an external CLI is an optional integration for externally managed Claude Code accounts and tools. Provider CLIs, an external CLI, and third-party extensions have their own licenses and terms.
+Provider CLIs and third-party extensions have their own licenses and terms. Third-party notices for bundled dependencies are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md); see [SECURITY.md](SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](CONTRIBUTING.md) to contribute.
 
 ## Layout
 ```

@@ -22,7 +22,7 @@ Status: Proposed baseline. Versions must be verified and pinned during Phase 00;
 
 ## Licensing and provider integrations
 
-Orkivo uses SPDX `MIT` in first-party package metadata and ships the [MIT License](../LICENSE). Preserve third-party notices and verify redistribution rights for dependencies, assets and any bundled tools. an external CLI and provider CLIs are optional external executables governed by their own terms. The core stores nonsecret profile metadata locally and uses provider-native credential storage and inventory mechanisms.
+Orkivo uses SPDX `MIT` in first-party package metadata and ships the [MIT License](../LICENSE). Preserve third-party notices and verify redistribution rights for dependencies, assets and any bundled tools. Provider CLIs are external executables governed by their own terms. The core stores nonsecret profile metadata locally and uses provider-native credential storage and inventory mechanisms.
 
 ## Dependency rules
 Use maintained packages with compatible licenses; pin exact resolved dependencies via lockfiles. Verify official docs, package source and license before introducing a dependency. Avoid unneeded frameworks, network services and unsafe Rust. Any unsafe code needs documented invariant and review. Do not upgrade major versions incidentally. Record ADR for significant architecture changes. Run cargo fmt, clippy, test; npm typecheck, lint, test, build. Evaluate cargo audit and npm audit findings, do not auto-fix breaking upgrades. Generate SBOM and sign releases before public distribution where feasible.

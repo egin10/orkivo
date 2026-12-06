@@ -882,6 +882,11 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   expect(await screen.findByRole("dialog", { name: "Workspace files" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: "docs" }));
   expect(await screen.findByText("note.md")).toBeVisible();
+  await user.type(screen.getByRole("searchbox", { name: "Search files" }), "zzz");
+  expect(screen.getByText("No matches.")).toBeVisible();
+  await user.clear(screen.getByRole("searchbox", { name: "Search files" }));
+  await user.type(screen.getByRole("searchbox", { name: "Search files" }), "NOTE");
+  expect(screen.getByText("note.md")).toBeVisible();
   // Files follow the active pane: the tab's plain shell.
   expect(calls).toContainEqual({ cmd: "list_workspace_files", args: expect.objectContaining({ workspaceId: "w1", path: "docs" }) });
   await user.click(screen.getByRole("button", { name: "View note.md" }));

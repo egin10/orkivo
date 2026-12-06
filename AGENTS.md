@@ -17,7 +17,7 @@ Human is Product Owner and Lead Architect. Use three roles only by default: Back
 - No speculative dependencies, empty crates, massive refactors or unrelated formatting. Keep code idiomatic, typed, small and testable.
 - Validate IPC inputs, use argument arrays instead of shell strings, bound output and ensure cleanup. Preserve user files. Never pretend folder selection is sandboxing.
 - Do not weaken tests or permissions to make a build pass. Do not introduce secrets into fixtures/logs. No fake production data.
-- Check current official docs and compatibility before choosing versions. Lock dependencies and document decisions. Use an existing external CLI as optional reference only; no copying without authorization/licensing.
+- Check current official docs and compatibility before choosing versions. Lock dependencies and document decisions. Do not copy code from other projects without authorization and compatible licensing.
 
 ## Quality gates
 Use actual commands documented in README. Expected checks include cargo fmt --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, and frontend typecheck/lint/test/build. Run native smoke tests where supported. Browser tests with mocked IPC do not replace native UAT. Avoid tests that consume provider quotas by default. Report missing dependencies and unavailable platforms as BLOCKED or NOT RUN.
