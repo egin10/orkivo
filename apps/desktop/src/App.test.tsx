@@ -525,9 +525,13 @@ test("a new terminal tab opens a plain shell; starting an agent keeps the shell 
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Spaces" }));
   await screen.findByRole("region", { name: "Split terminal pane" });
-  await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "w1", cwd: null }));
+  // A plain tab starts in the home folder, not in the first workspace.
+  await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "", cwd: null }));
+  // The sidebar lists the tab under Local.
   expect(screen.queryByText("No active terminal")).toBeNull();
   expect(await screen.findByRole("tab", { name: "sub" })).toBeInTheDocument();
+  const local = within(screen.getByRole("navigation", { name: "Main" })).getByRole("list", { name: "Terminals" });
+  expect(await within(local).findByRole("button", { name: "sub" })).toHaveAttribute("aria-current", "true");
 
   await user.click(screen.getByRole("button", { name: "Start agent" }));
   const dialog = await screen.findByRole("dialog", { name: "Start session" });

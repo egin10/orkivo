@@ -156,6 +156,13 @@ export function SessionTerminal({
     }
   }
   const [status, setStatus] = useState("Not started");
+  // The "Stopped" badge clears itself after 10 s; any new status shows again.
+  const [expiredStatus, setExpiredStatus] = useState<string | null>(null);
+  useEffect(() => {
+    if (badgeFor(status) !== "EXITED") return;
+    const timer = window.setTimeout(() => setExpiredStatus(status), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
   const [restoring, setRestoring] = useState(!!restoreId);
   const [reconfirm, setReconfirm] = useState<ProviderKind | null>(null);
 
@@ -414,19 +421,21 @@ export function SessionTerminal({
     onTabStatus?.({ label, busy: restoring || !!id || status === "STARTING", workspaceId });
   }, [onTabStatus, hostName, liveProvider, labelShell, dirName, id, status, restoring, workspaceId]);
   const folderWs = ws?.rootPath ? ws.id : "";
+  // A tab opened without a workspace (Add tab) runs its shells from the home folder, not the default workspace.
+  const shellWs = request ? folderWs : "";
   const openShell = useCallback(() => {
     const key = `shell-${++paneSeq.current}`;
     const el = paneElement();
-    setShells((list) => [...list, { key, cwd: null, el, workspaceId: folderWs, hostId }]);
+    setShells((list) => [...list, { key, cwd: null, el, workspaceId: shellWs, hostId }]);
     setLayout((root) => root ?? { type: "leaf", key });
     setSelectedPane(key);
     setAutoShell(true);
-  }, [folderWs, hostId]);
+  }, [shellWs, hostId]);
   useEffect(() => {
-    if (layout || restoring || !autoShell || (!folderWs && !hostId) || !visible) return;
+    if (layout || restoring || !autoShell || (request && !folderWs && !hostId) || !visible) return;
     const frame = requestAnimationFrame(openShell);
     return () => cancelAnimationFrame(frame);
-  }, [layout, restoring, autoShell, folderWs, hostId, visible, openShell]);
+  }, [layout, restoring, autoShell, folderWs, request, hostId, visible, openShell]);
   /** Splits a pane; the new shell starts in the current folder of the pane being split. */
   const splitPane = async (key: string, dir: SplitDir) => {
     setMenu(null);
@@ -491,7 +500,7 @@ export function SessionTerminal({
       <div className="flex h-full min-h-0 flex-col">
         <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b-2 border-border pb-2">
           <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
-              {!["RUNNING", "IDLE"].includes(badgeFor(status)) && <StateBadge state={badgeFor(status)} />}
+              {!["RUNNING", "IDLE"].includes(badgeFor(status)) && status !== expiredStatus && <StateBadge state={badgeFor(status)} />}
               {layout && <>
                 {ws && !host && <BranchLabel workspaceId={ws.id} visible={visible} paneKey={selectedPane} sessionFor={sessionFor} sidTick={sidTick} />}
                 <Button variant="ghost" size="icon" aria-label="Split terminal right"

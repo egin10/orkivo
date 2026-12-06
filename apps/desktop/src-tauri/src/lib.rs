@@ -384,6 +384,10 @@ async fn start_shell(
     }
     let cwd = match cwd {
         Some(cwd) => cwd,
+        // A plain terminal tab (no workspace) starts in the home folder, like a normal terminal.
+        None if workspace_id.is_empty() => std::env::home_dir()
+            .map(|home| home.to_string_lossy().into_owned())
+            .ok_or_else(|| orkivo_core::Error::InvalidInput("home folder not found".into()))?,
         None => workspace_folder(&store, &workspace_id).await?,
     };
     Ok(sup.start_shell(&cwd, rows, cols, channel_sink(on_event))?)

@@ -21,7 +21,11 @@ function readTabs(): SavedTabs | null {
 }
 type Status = { label: string; busy: boolean; conversationId?: string; workspaceId?: string };
 
-export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive, space = "", hosts }: {
+export type TabInfo = { key: string; label: string; hostId?: string; provider?: string; selected: boolean };
+
+export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive, onTabs, space = "", hosts }: {
+  /** Tab list for the sidebar (each space lists its terminals). */
+  onTabs?: (tabs: TabInfo[]) => void;
   kind: "terminal" | "chat";
   /** Selected space: "" for Local, otherwise an SSH host id. Only that space's tabs are shown. */
   space?: string;
@@ -70,6 +74,11 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
   }, [kind, restored]);
 
   useEffect(() => { onLive?.(live); }, [live, onLive]);
+  const tabInfo = JSON.stringify(slots.map((slot): TabInfo => ({
+    key: slot.key, hostId: slot.hostId, provider: live[slot.key]?.provider, selected: slot.key === selected,
+    label: live[slot.key]?.workspace ?? (status[slot.key]?.label || `New ${kind}`),
+  })));
+  useEffect(() => { onTabs?.(JSON.parse(tabInfo) as TabInfo[]); }, [tabInfo, onTabs]);
   useEffect(() => {
     if (kind !== "terminal" || !restored) return;
     const tabs = slots.map((slot) => ({ key: slot.key, hostId: slot.hostId, agentId: live[slot.key]?.id ?? slot.restoreId }));

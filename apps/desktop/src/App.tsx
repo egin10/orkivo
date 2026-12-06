@@ -11,11 +11,11 @@ import { Input } from "@/components/ui/input";
 import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type SshHost, type Workspace } from "@/ipc";
 import { AccountUsage } from "@/AccountUsage";
 import { StartWorkspaceSession, type SessionLaunch } from "@/SessionSetup";
-import { Workbench } from "@/Workbench";
+import { Workbench, type TabInfo } from "@/Workbench";
 import { Plugins, Skills } from "@/Extensions";
 import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
-import { Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
+import { ProviderIcon, Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
 import { AppUpdates } from "@/AppUpdates";
 import { Office } from "@/Office";
 import { PrivacyCard } from "@/Privacy";
@@ -91,8 +91,9 @@ export default function App() {
   }, []);
   const isSessions = section === "Spaces";
   const [terminalFocus, setTerminalFocus] = useState<{ key: string } | null>(null);
+  const [tabs, setTabs] = useState<TabInfo[]>([]);
   const openTerminal = (key: string) => {
-    setSpace("");
+    setSpace(tabs.find((tab) => tab.key === key)?.hostId ?? "");
     setTerminalFocus({ key });
     setSection("Spaces");
   };
@@ -157,6 +158,7 @@ export default function App() {
                         onClick={() => { setSpace(""); setSection("Spaces"); }}>
                         <Monitor aria-hidden /> Local
                       </Button>
+                      <SpaceTabs tabs={tabs.filter((tab) => (tab.hostId ?? "") === "")} current={section === "Spaces"} onOpen={openTerminal} />
                     </li>
                     {hosts?.map((host) => (
                       <li key={host.id}>
@@ -166,6 +168,7 @@ export default function App() {
                           onClick={() => { setSpace(host.id); setSection("Spaces"); }}>
                           <Server aria-hidden /> <span className="truncate">{host.name}</span>
                         </Button>
+                      <SpaceTabs tabs={tabs.filter((tab) => (tab.hostId ?? "") === host.id)} current={section === "Spaces"} onOpen={openTerminal} />
                       </li>
                     ))}
                     <li><HostsDialog hosts={hosts ?? []} onChange={reloadHosts} /></li>
@@ -211,7 +214,7 @@ export default function App() {
         )}
         {section === "Workspaces" && <Workspaces onStartSession={setLaunchWorkspace} onTerminal={openShell} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
-        <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
+        <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} onTabs={setTabs} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
           space={space} hosts={hosts} />
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
         {!isSessions && (
@@ -504,5 +507,24 @@ function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
         </div>
       </AlertDialogContent>
     </AlertDialog.Root>
+  );
+}
+
+/** Terminals of one space, listed under it in the sidebar like herdr. */
+function SpaceTabs({ tabs, current, onOpen }: { tabs: TabInfo[]; current: boolean; onOpen: (key: string) => void }) {
+  if (tabs.length === 0) return null;
+  return (
+    <ul aria-label="Terminals" className="ml-3 flex flex-col border-l border-sidebar-border pl-1">
+      {tabs.map((tab) => (
+        <li key={tab.key}>
+          <Button variant="ghost" title={tab.label}
+            className="h-5 w-full justify-start gap-1 px-1.5 text-[10px]! aria-[current=true]:bg-sidebar-accent aria-[current=true]:font-semibold"
+            aria-current={current && tab.selected ? "true" : undefined} onClick={() => onOpen(tab.key)}>
+            {tab.provider ? <ProviderIcon label={tab.provider} /> : <SquareTerminal aria-hidden className="size-3!" />}
+            <span className="truncate">{tab.label}</span>
+          </Button>
+        </li>
+      ))}
+    </ul>
   );
 }
