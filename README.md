@@ -1,10 +1,17 @@
-# Orkivo — Starter Documentation
+# Orkivo
 
 Orkivo is a local-first desktop workspace for developers working with CLI agents, licensed under [MIT](LICENSE). The historical Linux x64 Beta candidate is documented in [Phase 06](docs/PHASE_06_REPORT.md). See [Start Here](START_HERE.md) and the [roadmap](docs/ROADMAP.md) for the current product direction.
 
-## Accounts, Skills, and Plugins
+## Using Orkivo
 
-The planned account workflow lets you create named profiles, sign in through the provider CLI, and select a profile and model before launching a session. Claude Code is the first multi-account target, followed by Codex CLI. The Skills and Plugins pages will show installed items grouped by provider and account. For example, a plugin installed in **Claude Code → Work** appears in that group, while **Claude Code → Personal** shows its own inventory. See the [acceptance gates](docs/ROADMAP.md#core-accounts-and-installed-extensions) for required validation.
+- **Overview**: workspaces, running agents and usage per account. Clicking a workspace opens a terminal in its folder.
+- **Workspaces**: add, rename and remove workspaces. Each row opens a terminal or starts a new agent there. Removing a workspace never deletes its files.
+- **Spaces**: terminal tabs. **Local** is this computer; SSH hosts added with **Add host** appear below it (see [ADR 0018](docs/adr/0018-ssh-spaces.md)). A new tab opens a plain shell; **Start agent** runs Claude Code or Codex beside it. Right-click a pane, or use the toolbar, to split or close it; drag the divider to resize. The branch label, **Files** and **Changes** follow the selected pane's folder (Linux). **History** at the right of the tab bar lists past agent sessions. Remote tabs are shell-only: run the agent CLI yourself on the host.
+- **Search** (top left, `Ctrl+K`): jump to pages, settings tabs, running agents, workspaces and hosts.
+- **Agents** (bottom left): running agents grouped by Working, Asking and Idle.
+- **Settings**: tabs for Accounts, Plugins, Skills and General.
+
+Accounts are named profiles per provider, signed in through the provider CLI. A session uses the account and model chosen at launch; model lists come from the provider. Plugins and Skills are grouped by provider and account. See the [acceptance gates](docs/ROADMAP.md#core-accounts-and-installed-extensions) for required validation.
 
 an external CLI is an optional integration for externally managed Claude Code accounts and tools. Provider CLIs, an external CLI, and third-party extensions have their own licenses and terms.
 
@@ -46,13 +53,13 @@ App data (SQLite DB) lives in the OS app-data dir for `dev.orkivo.desktop` (Linu
 
 ## Account usage
 
-Overview shows a compact usage summary by account. Open **Usage** for source, update time, limit resets and recent daily activity where available. Provider setup and the optional Anthropic API key are under **Accounts**.
+Overview shows usage per account as progress bars with percentage and reset time. Provider setup and the optional Anthropic API key are under **Settings → Accounts**.
 
-On Linux, **Refresh** asks the confirmed Codex CLI for the selected account's usage and limits through its documented App Server interface. It uses that account's `CODEX_HOME` and starts no model turn. On Unix, Orkivo automatically records available limits for named Claude Code accounts when a supported subscription reports them after a response. This uses the Orkivo status line for that session. The native `/usage` command is also available. The most recent reading is stored per account across restarts. The UI labels expired readings and failed refreshes **Stale**. The Anthropic API row summarizes tokens recorded in local Orkivo conversation history, with coverage shown in **Usage**.
+On Linux, **Refresh** asks the confirmed Codex CLI for the selected account's usage and limits through its documented App Server interface. It uses that account's `CODEX_HOME` and starts no model turn. On Unix, Orkivo automatically records available limits for named Claude Code accounts when a supported subscription reports them after a response. This uses the Orkivo status line for that session. The native `/usage` command is also available. The most recent reading is stored per account across restarts. The UI labels expired readings and failed refreshes **Stale**. The Anthropic API row summarizes tokens recorded in local Orkivo conversation history.
 
 ## Orkivo updates
 
-The sidebar shows the running version. At startup, Orkivo checks GitHub and displays a dismissible toast in the bottom-right corner when a newer stable release is available. Use **Check for updates** or **Open releases** from that toast. The check requests public release metadata and sends no workspace or provider data.
+The page header shows the running version. At startup, Orkivo checks GitHub and displays a dismissible toast in the bottom-right corner when a newer stable release is available. Use **Check for updates** or **Open releases** from that toast. The check requests public release metadata and sends no workspace or provider data.
 
 **Update now** is available for Linux AppImages built with the Orkivo updater public key when the release provides an updater manifest. Stop any active sessions before applying, then close and reopen Orkivo. Debian and unsigned builds use **Open releases**.
 
@@ -60,6 +67,8 @@ For an authorized signed release, build the AppImage with a Tauri config overlay
 
 ## Install and uninstall (Linux x64, Beta)
 Installers are unsigned and come from a manual CI run (artifact `orkivo-linux-x64`) or from `npm run tauri build -- --bundles deb,appimage` (output in `target/release/bundle/`). macOS and Windows are not supported in this Beta.
+
+SSH spaces need `ssh` on `PATH`; Orkivo stores only the host name, destination and port, never credentials.
 
 - **AppImage** (any distribution): `chmod +x Orkivo_*.AppImage`, then run it. Uninstall: delete the file.
 - **.deb** (Debian, Ubuntu): `sudo apt install ./Orkivo_*_amd64.deb`. Uninstall: `sudo apt remove orkivo`.
