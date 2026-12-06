@@ -880,7 +880,7 @@ export function SessionHistory({ liveIds }: { liveIds: string[] }) {
   const wsName = (wid: string) => data?.workspaces.find((w) => w.id === wid)?.name ?? "(removed)";
   const profileLabel = (pid: string) => data?.profiles.find((p) => p.id === pid)?.label ?? "(unknown)";
   return (
-    <HistoryDrawer title="Session history" open={open} onOpenChange={(next) => {
+    <HistoryDrawer wide title="Session history" open={open} onOpenChange={(next) => {
       setOpen(next);
       setError(null);
       if (next) void load();
