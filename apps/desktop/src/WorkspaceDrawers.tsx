@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, File, Folder, FolderTree, GitBranch, Link2, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CodeView, DiffView } from "@/CodeView";
 import { SideDrawer } from "@/components/ui/history-drawer";
 import { api, errorMessage, type AttachmentPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
 
@@ -188,7 +189,7 @@ function Changes({ workspace, sessionId, title }: Source) {
           {selected.status === "??" && <FileContent workspace={workspace} sessionId={sessionId} title={title} path={selected.path} note="New file, not tracked by Git yet." />}
           {diffError && <p role="alert" className="text-sm text-destructive">{diffError}</p>}
           {selected.status !== "??" && !diffError && diff === null && <p role="status" className="text-sm text-muted-foreground">Loading diff…</p>}
-          {diff !== null && (diff ? <Diff text={diff} /> : <p className="text-sm text-muted-foreground">No text diff available.</p>)}
+          {diff !== null && (diff ? <DiffView path={selected.path} text={diff} /> : <p className="text-sm text-muted-foreground">No text diff available.</p>)}
         </section>
       ) : (
         <p className="border-2 border-dashed p-3 text-sm text-muted-foreground">Select a file to see its changes.</p>
@@ -222,35 +223,12 @@ function FileContent({ workspace, sessionId, path, note }: Source & { path: stri
   }, [workspace.id, path, sessionId]);
   if (file?.path !== path) return <p role="status" className="text-sm text-muted-foreground">Loading file…</p>;
   if (typeof file.value === "string") return <p role="alert" className="text-sm text-destructive">{file.value}</p>;
-  const lines = file.value.content.split("\n");
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
       {note && <p className="text-xs text-muted-foreground">{note}</p>}
-      <p className="text-xs text-muted-foreground">{lines.length} lines · {file.value.size.toLocaleString()} bytes</p>
-      <pre aria-label={`Contents of ${path}`} className="min-h-0 flex-1 overflow-auto border bg-background py-2 text-xs leading-5">
-        {lines.map((line, i) => (
-          <div key={i} className="flex">
-            <span aria-hidden className="w-10 shrink-0 select-none pr-3 text-right text-muted-foreground">{i + 1}</span>
-            <span className="whitespace-pre pr-2">{line}</span>
-          </div>
-        ))}
-      </pre>
+      <CodeView path={path} content={file.value.content}
+        info={`${file.value.content.split("\n").length} lines · ${file.value.size.toLocaleString()} bytes`} />
     </div>
   );
 }
 
-function diffClass(line: string) {
-  if (line.startsWith("+++") || line.startsWith("---")) return "text-muted-foreground";
-  if (line.startsWith("+")) return "bg-success/15 text-success";
-  if (line.startsWith("-")) return "bg-destructive/15 text-destructive";
-  if (line.startsWith("@@")) return "text-brand";
-  return "";
-}
-
-function Diff({ text }: { text: string }) {
-  return (
-    <pre aria-label="Diff" className="min-h-0 flex-1 overflow-auto border bg-background py-2 text-xs leading-5">
-      {text.split("\n").map((line, i) => <div key={i} className={`whitespace-pre px-2 ${diffClass(line)}`}>{line || " "}</div>)}
-    </pre>
-  );
-}

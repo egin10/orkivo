@@ -887,7 +887,9 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   await user.click(screen.getByRole("button", { name: "Changes" }));
   expect(await screen.findByRole("dialog", { name: "Workspace changes" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: /docs\/note.md/ }));
-  expect(await screen.findByLabelText("Diff")).toHaveTextContent("-old+new");
+  const diff = await screen.findByLabelText("Diff");
+  expect(diff).toHaveTextContent(/-old/);
+  expect(diff).toHaveTextContent(/\+new/);
   expect(calls).toContainEqual({ cmd: "workspace_change_diff", args: expect.objectContaining({ workspaceId: "w1", path: "docs/note.md" }) });
 });
 
