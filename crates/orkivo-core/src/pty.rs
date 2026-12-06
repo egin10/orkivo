@@ -106,18 +106,26 @@ fn session_members(sid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// shortcut: uses `pgrep -s` because macOS has no /proc; untested until macOS UAT (P6-07).
+/// shortcut: lists pids with `ps` because macOS has no /proc; untested natively until macOS UAT (P6-07).
 #[cfg(all(unix, not(target_os = "linux")))]
 fn session_members(sid: u32) -> Vec<u32> {
-    std::process::Command::new("/usr/bin/pgrep")
-        // BSD pgrep needs a pattern; "." matches every process name.
-        .args(["-s", &sid.to_string(), "."])
+    use rustix::process::{Pid, getsid};
+    // `pgrep -s` matched nothing on macOS CI, so ask the kernel for each pid's session instead.
+    let Ok(out) = std::process::Command::new("/bin/ps")
+        .args(["-A", "-o", "pid="])
         .output()
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .filter_map(|l| l.trim().parse().ok())
-                .collect()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.trim().parse::<u32>().ok())
+        .filter(|&pid| {
+            i32::try_from(pid)
+                .ok()
+                .and_then(Pid::from_raw)
+                .and_then(|p| getsid(Some(p)).ok())
+                .is_some_and(|s| s.as_raw_nonzero().get() as u32 == sid)
         })
-        .unwrap_or_default()
+        .collect()
 }
