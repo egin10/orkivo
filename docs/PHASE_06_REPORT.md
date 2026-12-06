@@ -3,7 +3,7 @@
 Date: 2026-12-06 · Base: `39e1100` · Environment: CachyOS Linux 7.3.6 x86_64, KDE Wayland (app via XWayland) · Rust 1.100.1 · Node 26.14.0
 Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan: docs/PHASE_06_PLAN.md (all recommendations approved).
 
-**Status: awaiting human review.** The Linux x64 Beta candidate is built and checked here. macOS is BLOCKED; a `.deb` install, a keyboard-only run and the full two-hour soak were NOT RUN.
+**Status: CLOSED (human decision, 2026-12-06).** The `.deb` install test and the keyboard-only run are waived. The Linux x64 Beta candidate is built and checked here. macOS is BLOCKED; a `.deb` install, a keyboard-only run and the full two-hour soak were NOT RUN.
 
 ## 1. Summary
 | ID | Result |
@@ -105,8 +105,8 @@ No critical or high findings.
 | Export and deletion | PASS (the native folder picker step NOT RUN) |
 | Verified installers | AppImage PASS; `.deb` built and inspected, install NOT RUN; unsigned |
 
-**Before calling Linux Beta ready:**
-- install and uninstall the `.deb` once on Debian or Ubuntu;
-- do one keyboard-only pass.
+**Decision (human, 2026-12-06):** the `.deb` install/uninstall and the keyboard-only pass are waived (NOT RUN), and Phase 06 is closed. Carried forward:
+- the `.deb` install test, the keyboard-only pass and the full two-hour soak stay open as F10 and P6-03 follow-ups;
+- P6-07 (macOS ARM64 native UAT, signing) stays BLOCKED until a Mac and an Apple Developer account are available.
 
-**Next:** no tag or release without separate approval. A next phase needs separate approval.
+**Next:** no tag or release without separate approval. Phase 07 planning approved.
