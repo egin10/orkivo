@@ -35,7 +35,7 @@ P5-02 details:
 | `npm run build` | PASS (existing warning: JS chunk > 500 kB) |
 | `git diff --check` | PASS |
 | Native UAT of the usage view | NOT RUN |
-| CI | NOT RUN (waiting for approval to push) |
+| CI (GitHub Actions) run 47621739391 on `9d30303`, `platforms: all` | PASS (ubuntu-24.04, macos-15, windows-2025) |
 
 No paid provider call was made. The spike used an empty scratch `CODEX_HOME` with no login, so no credentials were read and no turn was run.
 
@@ -64,6 +64,6 @@ No critical or high findings.
 **Decision (human, 2026-12-06):** the pilot is waived and Phase 05 is closed. Carried forward:
 - The Phase 04 pre-pilot checklist still applies before pilots: a real key check and one real turn, one moderated researcher session, and one save through the native dialog.
 - No adapter beyond Anthropic is offered in Simple Mode until the session-wide cleanup (ADR 0008) is built and P5-05 passes.
-- CI for this commit: NOT RUN unless dispatched.
+- CI run 47621739391 on `9d30303`: PASS on all three platforms.
 
 **Next:** Phase 06 needs separate approval.
