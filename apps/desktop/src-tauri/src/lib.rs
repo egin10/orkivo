@@ -44,7 +44,13 @@ struct HostSecrets(Arc<dyn SecretStore>);
 /// The running Host, if the user turned it on. Off at every app start.
 type HostSlot = tauri::async_runtime::Mutex<Option<Host>>;
 /// The one remote session this window is watching (client side).
-type RemoteWatch = std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>;
+type RemoteWatch = std::sync::Mutex<
+    Option<(
+        tauri::async_runtime::JoinHandle<()>,
+        host::RemoteControl,
+        String,
+    )>,
+>;
 
 fn remote_key(host_id: &str) -> Secrets {
     Arc::new(OsSecret(format!("remote-host-{host_id}")))
@@ -594,6 +600,7 @@ async fn remote_sessions(store: State<'_, Store>, id: String) -> R<Vec<RemoteSes
 enum RemoteJson {
     Lagged,
     Ended { exit_code: Option<i64> },
+    Stop { ok: bool, message: Option<String> },
 }
 
 /// Read-only: output arrives as raw bytes, `lagged` and `ended` as JSON. Replaces any earlier
@@ -607,7 +614,7 @@ async fn remote_watch(
     on_event: Channel<InvokeResponseBody>,
 ) -> R<()> {
     let (addr, fp, key) = remote_creds(&store, &id).await?;
-    let mut stream = host::remote_watch(addr, &fp, &key, &session).await?;
+    let (mut stream, control) = host::remote_watch(addr, &fp, &key, &session).await?;
     let task = tauri::async_runtime::spawn(async move {
         let mut ended = false;
         while let Some(e) = stream.next().await {
@@ -619,6 +626,9 @@ async fn remote_watch(
                     let _ = on_event.send(json(RemoteJson::Ended { exit_code }));
                     break;
                 }
+                RemoteEvent::StopResult { ok, message } => on_event
+                    .send(json(RemoteJson::Stop { ok, message }))
+                    .is_ok(),
                 RemoteEvent::Sessions(_) => true,
             };
             if !ok {
@@ -631,15 +641,23 @@ async fn remote_watch(
         }
         stream.close().await;
     });
-    if let Some(old) = watch.lock().unwrap().replace(task) {
+    if let Some((old, ..)) = watch.lock().unwrap().replace((task, control, session)) {
         old.abort();
     }
     Ok(())
 }
 
+/// Asks the Host to stop the watched session; the answer arrives as a `stop` event.
+#[tauri::command]
+fn remote_stop(watch: State<'_, RemoteWatch>) -> R<()> {
+    let w = watch.lock().unwrap();
+    let (_, control, session) = w.as_ref().ok_or(orkivo_core::Error::NotRunning)?;
+    Ok(control.stop(session)?)
+}
+
 #[tauri::command]
 fn remote_unwatch(watch: State<'_, RemoteWatch>) {
-    if let Some(t) = watch.lock().unwrap().take() {
+    if let Some((t, ..)) = watch.lock().unwrap().take() {
         t.abort();
     }
 }
@@ -823,6 +841,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         remote_sessions,
         remote_watch,
         remote_unwatch,
+        remote_stop,
         send_message,
         cancel_turn
     ])
@@ -1080,6 +1099,8 @@ mod tests {
         );
         let err = invoke(&wv, "remote_forget", serde_json::json!({"id": "nope"})).unwrap_err();
         assert_eq!(err["code"], "NOT_FOUND");
+        let err = invoke(&wv, "remote_stop", none.clone()).unwrap_err();
+        assert_eq!(err["code"], "NOT_RUNNING");
         let bad = serde_json::json!({"address": "100.64.0.1:47300", "fingerprint": "abc", "code": "X", "name": "Me"});
         assert_eq!(
             invoke(&wv, "remote_pair", bad).unwrap_err()["code"],

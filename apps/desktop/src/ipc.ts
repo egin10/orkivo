@@ -217,10 +217,14 @@ export type AuditEntry = {
   deviceId: string | null;
   deviceName: string | null;
   address: string | null;
+  sessionId: string | null;
 };
 export type RemoteHost = { id: string; address: string; fingerprint: string; deviceId: string; createdAt: string };
 export type RemoteSession = { id: string; workspace: string; provider: string; startedAt: string };
-export type RemoteWatchEvent = { kind: "lagged" } | { kind: "ended"; exitCode: number | null };
+export type RemoteWatchEvent =
+  | { kind: "lagged" }
+  | { kind: "ended"; exitCode: number | null }
+  | { kind: "stop"; ok: boolean; message: string | null };
 export type PairingCode = { code: string; expiresInSecs: number };
 
 export const api = {
@@ -313,6 +317,8 @@ export const api = {
     return invoke<void>("remote_watch", { id, session, onEvent: ch });
   },
   remoteUnwatch: () => invoke<void>("remote_unwatch"),
+  /** Asks the Host to stop the watched session; the answer arrives as a `stop` event. */
+  remoteStop: () => invoke<void>("remote_stop"),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
   createConversation: (workspaceId: string, profile: string | null) =>
     invoke<Conversation>("create_conversation", { workspaceId, profile }),

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Eye, Unplug } from "lucide-react";
+import { Eye, Square, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -95,6 +95,7 @@ function RemoteView({ host, session, onClose }: { host: string; session: RemoteS
     api
       .remoteWatch(host, session.id, (d) => (setNote("Watching"), t.write(d)), (e) => {
         if (e.kind === "lagged") t.write("\r\n[some output was skipped: the connection is slow]\r\n");
+        else if (e.kind === "stop") setNote(e.ok ? "Stopping…" : `Stop refused: ${e.message ?? "unknown reason"}`);
         else setNote(e.exitCode == null ? "Ended or no longer shared" : `Session exited (${e.exitCode})`);
       })
       .catch((e) => setNote(friendlyError(e)));
@@ -108,7 +109,15 @@ function RemoteView({ host, session, onClose }: { host: string; session: RemoteS
       <div className="flex items-center gap-2">
         <span className="font-medium">{session.provider} · {session.workspace}</span>
         <span role="status" className="text-muted-foreground">{note}</span>
-        <Button variant="ghost" size="sm" className="ml-auto" onClick={onClose}>Close</Button>
+        <Button
+          variant="destructive"
+          size="sm"
+          className="ml-auto"
+          onClick={() => api.remoteStop().catch((e) => setNote(friendlyError(e)))}
+        >
+          <Square aria-hidden /> Stop session
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onClose}>Close</Button>
       </div>
       <div ref={box} className="h-80 overflow-hidden rounded-md bg-black p-1" />
     </section>

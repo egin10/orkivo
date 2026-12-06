@@ -53,6 +53,10 @@ enum ClientMsg {
         session: String,
     },
     Unwatch,
+    /// Needs the device's `stop` scope and a shared session.
+    Stop {
+        session: String,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -72,6 +76,11 @@ enum HostMsg {
     Ended {
         exit_code: Option<i64>,
     },
+    /// Reply to `stop`: `message` says why it was refused.
+    StopResult {
+        ok: bool,
+        message: Option<String>,
+    },
 }
 
 /// A shared session as a paired device sees it.
@@ -86,6 +95,8 @@ pub struct RemoteSession {
 
 /// Output frames a slow viewer may have queued before output is dropped.
 const VIEWER_QUEUE: usize = 64;
+/// At most one remote Stop per second per connection (ADR 0009).
+const STOP_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Refuses addresses that would expose the Host beyond the one interface the user chose.
 pub fn check_bind(addr: SocketAddr) -> Result<()> {
@@ -580,6 +591,7 @@ async fn session_loop(
         Arc<std::sync::atomic::AtomicBool>,
     );
     let mut watch: Option<Watch> = None;
+    let mut last_stop: Option<Instant> = None;
     let unwatch = |w: &mut Option<Watch>| {
         if let Some((id, wid, ..)) = w.take() {
             shared.sup.unwatch(&id, wid);
@@ -636,12 +648,28 @@ async fn session_loop(
                         });
                         match shared.sup.watch(&session, sink) {
                             Ok((wid, back)) => {
-                                let _ = shared.store.audit("watched", Some((&device.id, &device.name)), Some(from)).await;
+                                let _ = shared.store.audit_session("watched", Some((&device.id, &device.name)), Some(from), Some(&session)).await;
                                 watch = Some((session, wid, rx, lagged));
                                 ws.send(Message::binary(back)).await
                             }
                             Err(_) => ws.send(text(&HostMsg::Ended { exit_code: None })).await,
                         }
+                    }
+                    Some(ClientMsg::Stop { session }) => {
+                        let refused = |m: &str| Some(m.to_owned());
+                        let why = if !device.can_stop {
+                            refused("this device may only watch; pair it again with stop allowed")
+                        } else if last_stop.is_some_and(|t| t.elapsed() < STOP_INTERVAL) {
+                            refused("too many stop requests; try again in a second")
+                        } else if !shared.sup.shared_ids().contains(&session) {
+                            refused("that session is not shared or has ended")
+                        } else {
+                            last_stop = Some(Instant::now());
+                            shared.sup.stop(&session).err().map(|e| e.to_string())
+                        };
+                        let event = if why.is_none() { "remote_stop" } else { "remote_stop_refused" };
+                        let _ = shared.store.audit_session(event, Some((&device.id, &device.name)), Some(from), Some(&session)).await;
+                        ws.send(text(&HostMsg::StopResult { ok: why.is_none(), message: why })).await
                     }
                     Some(ClientMsg::Unwatch) => {
                         unwatch(&mut watch);
@@ -807,6 +835,7 @@ pub enum RemoteEvent {
     Output(Vec<u8>),
     Lagged,
     Ended { exit_code: Option<i64> },
+    StopResult { ok: bool, message: Option<String> },
 }
 
 /// Parses one frame from the Host. `None` for pings and anything unexpected.
@@ -817,6 +846,7 @@ pub fn parse_frame(m: Message) -> Option<RemoteEvent> {
             HostMsg::Sessions { sessions } => Some(RemoteEvent::Sessions(sessions)),
             HostMsg::Lagged => Some(RemoteEvent::Lagged),
             HostMsg::Ended { exit_code } => Some(RemoteEvent::Ended { exit_code }),
+            HostMsg::StopResult { ok, message } => Some(RemoteEvent::StopResult { ok, message }),
             _ => None,
         },
         _ => None,
@@ -841,22 +871,48 @@ pub async fn remote_list(
     Err(gone())
 }
 
-/// A read-only stream of one shared session.
-pub struct RemoteStream(ClientWs);
+/// A stream of one shared session. Output is read-only; the only request is Stop, sent
+/// through its `RemoteControl` on the same connection.
+pub struct RemoteStream {
+    ws: ClientWs,
+    stops: tokio::sync::mpsc::Receiver<String>,
+}
+
+/// Sends Stop for the watched session over the watch connection.
+#[derive(Clone)]
+pub struct RemoteControl(tokio::sync::mpsc::Sender<String>);
+
+impl RemoteControl {
+    pub fn stop(&self, session: &str) -> Result<()> {
+        self.0.try_send(session.to_owned()).map_err(|_| Error::Busy)
+    }
+}
 
 impl RemoteStream {
     /// `None` once the connection is gone.
     pub async fn next(&mut self) -> Option<RemoteEvent> {
-        while let Some(Ok(m)) = self.0.next().await {
-            if let Some(e) = parse_frame(m) {
-                return Some(e);
+        loop {
+            tokio::select! {
+                m = self.ws.next() => match m {
+                    Some(Ok(m)) => {
+                        if let Some(e) = parse_frame(m) {
+                            return Some(e);
+                        }
+                    }
+                    _ => return None,
+                },
+                Some(session) = self.stops.recv() => {
+                    let msg = serde_json::json!({"type": "stop", "session": session}).to_string();
+                    if self.ws.send(Message::text(msg)).await.is_err() {
+                        return None;
+                    }
+                }
             }
         }
-        None
     }
 
     pub async fn close(mut self) {
-        let _ = self.0.close(None).await;
+        let _ = self.ws.close(None).await;
     }
 }
 
@@ -865,12 +921,13 @@ pub async fn remote_watch(
     fingerprint: &str,
     key: &str,
     session: &str,
-) -> Result<RemoteStream> {
+) -> Result<(RemoteStream, RemoteControl)> {
     let mut ws = open(addr, fingerprint, key).await?;
     ws.send(request_watch(session))
         .await
         .map_err(|_| Error::Io("the Host closed the connection".into()))?;
-    Ok(RemoteStream(ws))
+    let (tx, stops) = tokio::sync::mpsc::channel(1);
+    Ok((RemoteStream { ws, stops }, RemoteControl(tx)))
 }
 
 /// Client requests after `open`.
@@ -1275,6 +1332,84 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         drop(ws);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remote_stop_needs_the_scope_a_shared_session_and_is_audited() {
+        let (h, store, sup, tmp) = host_with_sup().await;
+        let id = session(&store, &sup, &tmp, "while :; do sleep 1; done").await;
+        let addr = h.local_addr();
+
+        // A view-only device is refused, even for a shared session.
+        sup.set_shared(&id, true).unwrap();
+        let (_, viewer) = paired(&h, false).await;
+        let (mut s, c) = remote_watch(addr, &h.fingerprint, &viewer, &id)
+            .await
+            .unwrap();
+        c.stop(&id).unwrap();
+        let refused = loop {
+            if let Some(RemoteEvent::StopResult { ok, message }) = s.next().await {
+                break (ok, message);
+            }
+        };
+        assert!(!refused.0);
+        assert!(refused.1.unwrap().contains("only watch"));
+        s.close().await;
+
+        // A device with the scope cannot stop an unshared session...
+        let (_, stopper) = paired(&h, true).await;
+        sup.set_shared(&id, false).unwrap();
+        let mut ws = open(addr, &h.fingerprint, &stopper).await.unwrap();
+        ws.send(Message::text(
+            serde_json::json!({"type": "stop", "session": id}).to_string(),
+        ))
+        .await
+        .unwrap();
+        assert!(matches!(
+            next_event(&mut ws).await,
+            RemoteEvent::StopResult { ok: false, .. }
+        ));
+        drop(ws);
+
+        // ...but stops a shared one, once per second.
+        sup.set_shared(&id, true).unwrap();
+        let (mut s, c) = remote_watch(addr, &h.fingerprint, &stopper, &id)
+            .await
+            .unwrap();
+        c.stop(&id).unwrap();
+        let mut results = vec![];
+        let mut ended = false;
+        while !(ended && results.len() == 2) {
+            match s.next().await.expect("connection open") {
+                RemoteEvent::StopResult { ok, message } => {
+                    results.push((ok, message));
+                    if results.len() == 1 {
+                        c.stop(&id).unwrap(); // immediately again: rate-limited
+                    }
+                }
+                RemoteEvent::Ended { exit_code } => {
+                    ended = true;
+                    assert!(exit_code.is_some(), "the session itself exited");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(results[0], (true, None));
+        assert!(
+            results[1].1.as_deref().unwrap().contains("too many"),
+            "{results:?}"
+        );
+        let log = store.list_audit(100).await.unwrap();
+        let stop = log.iter().find(|e| e.event == "remote_stop").unwrap();
+        assert_eq!(stop.session_id.as_deref(), Some(id.as_str()));
+        assert_eq!(stop.address.as_deref(), Some("127.0.0.1"));
+        assert_eq!(
+            log.iter()
+                .filter(|e| e.event == "remote_stop_refused")
+                .count(),
+            3
+        );
     }
 
     #[tokio::test]

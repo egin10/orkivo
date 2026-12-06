@@ -75,6 +75,10 @@ test("watches a shared session read-only and shows when it ends", async () => {
   new Uint8Array(buf).set([104, 101, 108, 108, 111]); // "hello", built in this realm for instanceof
   call.onEvent.onmessage(buf);
   expect(written.join("")).toContain("hello");
+  await user.click(screen.getByRole("button", { name: "Stop session" }));
+  expect(calls.some((c) => c.cmd === "remote_stop")).toBe(true);
+  call.onEvent.onmessage({ kind: "stop", ok: false, message: "this device may only watch" });
+  expect(await screen.findByText("Stop refused: this device may only watch")).toBeTruthy();
   call.onEvent.onmessage({ kind: "ended", exitCode: null });
   expect(await screen.findByText("Ended or no longer shared")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Close" }));

@@ -18,6 +18,8 @@ const EVENTS: Record<string, string> = {
   shared: "Session shared",
   unshared: "Session no longer shared",
   watched: "Device started watching a session",
+  remote_stop: "Session stopped from a device",
+  remote_stop_refused: "Remote stop refused",
 };
 
 /** Remote access (ADR 0009): off at every start; paired devices and revocation. */
@@ -110,6 +112,7 @@ export function HostCard() {
                 {EVENTS[a.event] ?? a.event}
                 {a.deviceName && <> · {a.deviceName}</>}
                 {a.address && <> · {a.address}</>}
+                {a.sessionId && <> · session {a.sessionId.slice(0, 8)}</>}
               </li>
             ))}
           </ul>

@@ -61,6 +61,7 @@ pub struct AuditEntry {
     pub device_id: Option<String>,
     pub device_name: Option<String>,
     pub address: Option<String>,
+    pub session_id: Option<String>,
 }
 
 const AUDIT_KEEP: i64 = 10_000;
@@ -359,14 +360,26 @@ impl Store {
         device: Option<(&str, &str)>,
         address: Option<&str>,
     ) -> Result<()> {
+        self.audit_session(event, device, address, None).await
+    }
+
+    pub async fn audit_session(
+        &self,
+        event: &str,
+        device: Option<(&str, &str)>,
+        address: Option<&str>,
+        session: Option<&str>,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
-            "INSERT INTO host_audit (event, device_id, device_name, address) VALUES (?, ?, ?, ?)",
+            "INSERT INTO host_audit (event, device_id, device_name, address, session_id)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(event)
         .bind(device.map(|d| d.0))
         .bind(device.map(|d| d.1))
         .bind(address)
+        .bind(session)
         .execute(&mut *tx)
         .await?;
         sqlx::query("DELETE FROM host_audit WHERE id <= (SELECT MAX(id) FROM host_audit) - ?")
