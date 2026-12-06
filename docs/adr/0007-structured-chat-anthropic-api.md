@@ -3,7 +3,7 @@
 Status: Accepted for Phase 03 (pending human review) · Date: 2026-12-06
 
 ## Context
-Phase 03 needs one official structured integration using an API key the pilot owns. The CSP allows only IPC, so network calls happen in Rust. Before this phase the tree had no HTTP/TLS client and no credential store. Codex app-server was evaluated and not adopted (Phase 03 report, F1).
+Phase 03 needs one official structured integration using an API key the pilot owns. The CSP allows only IPC, so network calls happen in Rust. Before this phase the tree had no HTTP/TLS client and no credential store. Codex app-server was evaluated and not adopted.
 
 ## Decision
 - **Provider: the Anthropic Messages API**, called with raw HTTP from `orkivo-core` (`anthropic.rs`), because there is no official Rust SDK.

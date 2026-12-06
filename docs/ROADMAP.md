@@ -1,6 +1,6 @@
 # Orkivo — Delivery Roadmap
 
-Status: Agreed product direction and proposed delivery sequence. Phase plans and reports preserve the evidence and scope recorded at the time. Each subsequent phase requires explicit human authorization.
+Status: Agreed product direction and proposed delivery sequence. Each subsequent phase requires explicit human authorization.
 
 | Phase | Milestone | Outcome / exit gate |
 |---|---|---|

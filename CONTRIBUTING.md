@@ -9,7 +9,7 @@ Thanks for your interest. Orkivo is MIT-licensed; by contributing you agree your
 
 ## Development
 
-Build and test commands are in the [README](README.md#commands). Before opening a pull request, run:
+Build and test commands are in the [development guide](docs/development.md#commands). Before opening a pull request, run:
 
 ```sh
 cargo fmt --all --check
@@ -24,4 +24,5 @@ Tests must not call paid AI providers or read real credentials.
 
 - Keep each pull request focused, with tests for new behavior.
 - Describe what changed and how you verified it (OS and architecture for native checks).
+- Add a line under `## [Unreleased]` in `CHANGELOG.md` for user-visible changes.
 - If you add a dependency, check that its license is compatible with MIT and regenerate `THIRD_PARTY_LICENSES.md` (`python3 scripts/third_party_licenses.py`).

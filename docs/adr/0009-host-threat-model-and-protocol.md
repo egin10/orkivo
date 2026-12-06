@@ -3,7 +3,7 @@
 Status: Accepted (human review, 2026-12-06) · Date: 2026-12-06
 
 ## Context
-- Phase 07 evaluates remote monitoring and control of sessions through a private-network pilot (docs/PHASE_07_PLAN.md, all recommendations approved).
+- Phase 07 evaluates remote monitoring and control of sessions through a private-network pilot.
 - This is the first time Orkivo accepts input from the network. An agent session is a terminal that can run commands, so access to it is equivalent to access to the user's account on that machine.
 - Approved scope: the Host runs inside the desktop app; the client is the same desktop app; remote actions are monitoring and Stop only; Tailscale is set up by the user and is never called by Orkivo.
 

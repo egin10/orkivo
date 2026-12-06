@@ -1,0 +1,18 @@
+# Changelog
+
+All notable changes to Orkivo are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+- Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.
+- Agents: start Claude Code or Codex beside a shell; the sidebar groups agents by Working, Asking and Idle and notifies when a turn finishes.
+- Files and Changes drawers with a searchable list and a VS Code style file and diff viewer that follow the selected pane's folder.
+- Provider accounts with models listed by the provider, per-account usage limits on the Overview, and installed Plugins and Skills per account.
+- Sidebar search (`Ctrl+K`) for pages, settings, agents, workspaces and hosts.
+- Documentation site, security policy, contribution guide and third-party license notices.
+
+## [0.0.1] - 2026-12-05
+
+### Added
+- First developer preview: workspaces, provider detection and terminal sessions on Linux.
