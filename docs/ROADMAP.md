@@ -14,9 +14,20 @@ Status: Agreed product direction and proposed delivery sequence. Phase 00 remain
 | 07 | Orkivo Host | Evaluate remote monitoring and control of sessions on user-owned machines through a private-network pilot |
 | 08 | Orkivo Cloud | Evaluate optional sync, team administration, and paid pilots |
 | 09 | Orkivo Flow | Evaluate bounded workflows with cancellation and human approvals |
-| 10 | Orkivo Hub | Evaluate a curated catalog of profiles, templates, skills, and integrations |
+| 10 | Orkivo Hub | Ship local export/import for skills, plugin configurations, and connection templates, then evaluate a curated catalog that distributes the same packages |
 
 Later milestones depend on demonstrated demand. Phase numbers describe sequence and carry no calendar commitment.
+
+## Phase 10 / Orkivo Hub
+
+1. Ship skill package export/import first. Users can share a package directly and import it locally without an Orkivo account. Preview the instructions, included files, version, and compatible providers. On conflicts, offer to keep a copy or explicitly replace the installed version.
+2. Add plugin and MCP configuration packages. Preview the source, version, command, and requested permissions before import. Import stores the reviewed configuration. Installation and activation each require explicit approval.
+3. Share connection profiles as templates containing a label, provider, and shareable settings. On import, the recipient selects an existing local profile or creates one using the provider's official login or API-key flow. Account identity and model selection are separate.
+4. Reuse the package format for curated Hub distribution. Packages exclude API keys, login tokens, provider login directories, chat history, and private local paths. Recipients configure their own secrets locally.
+
+**Multi-account design dependency:** Validate local connection profiles in the shared core and Advanced Mode before offering multi-account templates. Start with two Claude Code logins on Linux using separate `CLAUDE_CONFIG_DIR` directories, taking the external CLI's launch pattern as a reference. Validate Codex with separate `CODEX_HOME` directories and the supported credential storage mode. Additional providers use their documented authentication flow. Show the chosen connection before launch and bind it to the session. Verify that concurrent sessions, re-login, and logout for one profile leave other profiles unaffected.
+
+Exit evidence: export and import across separate installations, verify reviewed contents and conflict behavior, bind an imported template to a local connection, verify secrets and private paths are excluded, and verify plugin import triggers no execution.
 
 ## Sprint 01 / Phase 00
 | ID | Task | Owner | Acceptance / evidence |
