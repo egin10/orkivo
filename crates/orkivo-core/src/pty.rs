@@ -110,7 +110,8 @@ fn session_members(sid: u32) -> Vec<u32> {
 #[cfg(all(unix, not(target_os = "linux")))]
 fn session_members(sid: u32) -> Vec<u32> {
     std::process::Command::new("/usr/bin/pgrep")
-        .args(["-s", &sid.to_string()])
+        // BSD pgrep needs a pattern; "." matches every process name.
+        .args(["-s", &sid.to_string(), "."])
         .output()
         .map(|o| {
             String::from_utf8_lossy(&o.stdout)
