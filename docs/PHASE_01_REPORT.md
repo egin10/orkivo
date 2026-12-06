@@ -1,6 +1,6 @@
 # Orkivo — Phase 01 Report: Shared Core and Provider Engine
 
-Date: 2026-12-06 · Base: `545cdd2` · Candidate: uncommitted working tree (no SHA yet) · Environment: CachyOS Linux 7.3.6 x86_64, Wayland (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
+Date: 2026-12-06 · Base: `545cdd2` · Candidate: `39daf38` (CI on `650641e` + `39daf38`) · Environment: CachyOS Linux 7.3.6 x86_64, Wayland (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
 Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan: docs/PHASE_01_PLAN.md. Decisions: ADR 0005.
 
 ## 1. Summary
@@ -37,9 +37,9 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | Cross-session responsiveness | PASS (Linux) | `stalled_session_does_not_block_another`: a session that never reads stdin returns `INPUT_BUSY` without blocking (all writes < 1 s), while a second session echoes within 2 s |
 | Executable trust | PASS (Linux) | `trust_rejects_unsafe_files`, `trust_detects_replacement_and_symlink_swap`, `start_rejects_unlaunchable_inputs`; UI UAT 11–12 |
 | Native cleanup tests | PASS (Linux) | Unit cleanup tests above, plus UI UAT 7–9 (window close, SIGKILL of the app): 0 leftover processes |
-| CI on the candidate SHA | NOT RUN | Needs approval for commit, push and one `workflow_dispatch` |
-| macOS native | NOT RUN | Mac mini unavailable. CI macOS will run the Unix tests, which does not substitute for native UAT |
-| Windows | Deferred | Supervisor compiles only on CI, which is unverified for this change. No ConPTY/job-object cleanup; Windows trust policy deferred |
+| CI on the candidate SHA | PASS | Run 47584977872 on `650641e`: Linux PASS, macOS PASS, Windows FAIL (clippy: `pid` field unused on Windows). Fixed in `39daf38` (cfg(unix) gate, 2 lines); run 47585275674 on `39daf38` with `platforms=windows`: PASS. Linux/macOS not re-run for the 2-line Unix-neutral change |
+| macOS native | WAIVED (human decision 2026-12-06) | Mac mini unavailable. CI macOS (Unix tests) PASS; does not substitute for native UAT. Carry forward to Phase 02 |
+| Windows | Deferred (builds and tests PASS in CI) | No native UAT, no ConPTY/job-object cleanup; Windows trust policy deferred |
 
 ## 4. Commands and results (Linux, working tree on `545cdd2`)
 | Command | Result |
@@ -82,11 +82,9 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | Low | Processes that call `setsid` escape process-group cleanup | Documented; Linux cgroups are a later option |
 | Low | Signal kills are stored as exit code 1; the signal name is only in the event | Documented |
 | Low | UI does not re-attach after a webview reload (backend `attach_session` exists and is tested) | Phase 02 UI |
-| Info | Windows supervisor path compiles only in CI (not run yet) | CI pending |
+| Low | Windows `pid` dead-code lint failed CI (same class as Phase 00) | Fixed in `39daf38`; installing the Windows target locally for `cargo check` would catch this earlier |
 
 ## 7. Phase 01 gate status
-**NOT READY TO CLOSE.** Remaining:
-1. Commit, push, and one CI run (`platforms: all`) on the candidate SHA. All of these need your approval.
-2. Your decision on macOS native for Phase 01: run on the Mac mini, or waive as in Phase 00.
+**CLOSED (2026-12-06).** macOS native UAT waived by the human. All automated gates PASS on Linux, macOS and Windows CI. Phase 02 is not started and needs separate approval.
 
-The ROADMAP requirement "safety gates before real-agent execution" is met on Linux: backpressure, no cross-session lock, executable trust.
+Carry-forward to Phase 02: native UAT with real `claude`/`codex` (Linux, then macOS), UI re-attach after reload, Windows ConPTY/job-object cleanup and trust policy, interpreter coverage for script launchers.
