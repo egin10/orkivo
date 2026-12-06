@@ -191,7 +191,7 @@ function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) 
   };
 
   return (
-    <div className="flex max-w-3xl flex-col gap-5">
+    <div className="flex w-full min-w-0 flex-col gap-5">
       <Card>
         <CardHeader>
           <CardTitle>New workspace</CardTitle>

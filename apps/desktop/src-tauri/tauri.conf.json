@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "title": "Orkivo", "width": 1200, "height": 780, "minWidth": 720, "minHeight": 480 }],
+    "windows": [{ "title": "Orkivo", "width": 1200, "height": 780, "maximized": true, "minWidth": 720, "minHeight": 480 }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }

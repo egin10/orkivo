@@ -67,8 +67,10 @@ const emit = (e: TurnEvent) => (channel!.onmessage as (e: TurnEvent) => void)(e)
 
 test("history reopens with attachment status, fallback note and a re-approval action", async () => {
   render(<Chat visible onNavigate={() => {}} />);
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
-  expect(await screen.findByText("Old answer")).toBeTruthy();
+  expect(await screen.findByText("Old answer")).toBeVisible();
+  expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByText(/File changed/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
   expect(screen.getByText(/answered by claude-opus-4-8 \(fallback\)/)).toBeTruthy();
@@ -76,6 +78,7 @@ test("history reopens with attachment status, fallback note and a re-approval ac
 
 test("a document is shown with its destination before approval, then streamed and stopped", async () => {
   render(<Chat visible onNavigate={() => {}} />);
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(await screen.findByRole("button", { name: /Attach document/ }));
 
@@ -109,6 +112,7 @@ test("a document is shown with its destination before approval, then streamed an
 test("a blocked send keeps its reason visible after the history reloads", async () => {
   sendError = { code: "ATTACHMENT_CHANGED", message: "“old.txt” changed or is missing since it was approved" };
   render(<Chat visible onNavigate={() => {}} />);
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.type(await screen.findByRole("textbox", { name: "Message" }), "Again");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));

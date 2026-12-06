@@ -191,10 +191,17 @@ test("sessions page re-attaches to a live session and shows history", async () =
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Sessions" }));
   expect(await screen.findByText("Running (re-attached)")).toBeInTheDocument();
+  expect(screen.queryByText("No active terminal")).toBeNull();
   expect(written).toContain("hello");
   expect(calls.find((c) => c.cmd === "attach_session")?.args).toMatchObject({ id: "s2" });
-  expect(screen.getByText("Interrupted (app closed unexpectedly)")).toBeInTheDocument();
-  expect(screen.getAllByText("Repo").length).toBeGreaterThan(0);
+  const terminal = screen.getByLabelText("Terminal output");
+  await user.click(screen.getByRole("tab", { name: "History" }));
+  expect(screen.getByText("Interrupted (app closed unexpectedly)")).toBeVisible();
+  expect(terminal).not.toBeVisible();
+  await user.click(screen.getByRole("tab", { name: /^Terminal/ }));
+  expect(screen.getByLabelText("Terminal output")).toBe(terminal);
+  expect(terminal).toBeVisible();
+  expect(calls.filter((c) => c.cmd === "attach_session")).toHaveLength(1);
   // Active choice is full-contrast text while running, not disabled selects.
   expect(screen.getByText("Claude Code · Repo")).toBeInTheDocument();
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -213,6 +220,7 @@ test("changed executable on start offers re-confirmation", async () => {
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(screen.getByRole("button", { name: "New session" }));
   const startBtn = await screen.findByRole("button", { name: "Start session" });
   await vi.waitFor(() => expect(startBtn).toBeEnabled());
   await user.click(startBtn);
@@ -229,6 +237,7 @@ test("provider update on PATH is surfaced and can be adopted", async () => {
   render(<App />);
   expect(await screen.findByText(/PATH now resolves to \/v\/2 \(likely an update\). Re-confirm/)).toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(screen.getByRole("button", { name: "New session" }));
   await user.click(await screen.findByRole("button", { name: "Use new version" }));
   expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Use new version" })).toBeNull();
@@ -265,13 +274,24 @@ test("sessions page shows the selection before start and state as text", async (
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Sessions" }));
+  expect(screen.queryByLabelText("Workspace")).toBeNull();
+  expect(screen.getByText("No active terminal")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "New session" }));
   expect(await screen.findByLabelText("Selected for start")).toHaveTextContent(
     "Will start Claude Code in Repo.",
   );
   expect(screen.getByText("Folder: /src/repo")).toBeInTheDocument();
   expect(screen.getByText("Executable: /real/claude")).toBeInTheDocument();
   expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
-  expect(screen.getByText("Failed")).toBeInTheDocument();
+  await user.click(screen.getByRole("tab", { name: "History" }));
+  expect(screen.getByText("Failed")).toBeVisible();
+  const newSession = screen.getByRole("button", { name: "New session" });
+  await user.click(newSession);
+  expect(screen.getByRole("tab", { name: "Terminal" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByLabelText("Workspace")).toBeNull();
+  expect(newSession).toHaveFocus();
+  expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
   expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
 });
 
@@ -341,6 +361,9 @@ test("a start request for another workspace never interrupts the running session
   // Once the running session ends, the requested workspace is selected (still not launched).
   const attach = calls.find((c) => c.cmd === "attach_session")!.args as { onEvent: { onmessage: (m: unknown) => void } };
   attach.onEvent.onmessage({ kind: "exit", state: "EXITED", exitCode: 0, signal: null });
+  expect(await screen.findByText("No active terminal")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("Exited (code 0)");
+  await user.click(screen.getByRole("button", { name: "New session" }));
   expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
   expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
 });

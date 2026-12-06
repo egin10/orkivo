@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { AlertTriangle, Ban, CircleCheck, FileText, Loader2, Paperclip, Plus, Square, X } from "lucide-react";
+import { Tabs } from "@base-ui/react/tabs";
+import { AlertTriangle, Ban, CircleCheck, FileText, History, Loader2, MessageSquare, Paperclip, Plus, Square, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -23,6 +24,8 @@ const STATE_LABEL: Partial<Record<MessageState, { text: string; icon: typeof Ban
   INTERRUPTED: { text: "Interrupted", icon: AlertTriangle },
 };
 
+const tabClass = "flex items-center gap-2 border-b-2 border-transparent px-3 py-2 font-medium text-muted-foreground hover:bg-muted data-active:border-brand data-active:bg-muted data-active:text-foreground focus-visible:outline-2 focus-visible:outline-ring";
+
 const kib = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
 
 /** Always mounted so a streaming reply and the open conversation survive navigation. */
@@ -30,6 +33,8 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [view, setView] = useState<"chat" | "history">("chat");
+  const [opening, setOpening] = useState(false);
   const [active, setActive] = useState<Conversation | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState("");
@@ -52,7 +57,12 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
 
   useEffect(() => {
     if (!workspaceId) return;
-    api.listConversations(workspaceId).then(setConversations, (e) => setError(errorMessage(e)));
+    let current = true;
+    api.listConversations(workspaceId).then(
+      (items) => { if (current) setConversations(items); },
+      (error) => { if (current) setError(errorMessage(error)); },
+    );
+    return () => { current = false; };
   }, [workspaceId]);
 
   useEffect(() => bottom.current?.scrollIntoView?.({ block: "end" }), [messages]);
@@ -64,12 +74,48 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
       setError(null);
     }, (e) => setError(errorMessage(e)));
 
-  const create = () =>
-    api.createConversation(workspaceId).then((c) => {
+  const clearDraft = () => {
+    setText("");
+    setAttached(null);
+    setReview(null);
+  };
+
+  const selectConversation = async (c: Conversation) => {
+    if (c.id === active?.id) {
+      setView("chat");
+      return;
+    }
+    setOpening(true);
+    setError(null);
+    try {
+      const data = await api.getConversation(c.id);
+      clearDraft();
+      setActive(data.conversation);
+      setMessages(data.messages);
+      setView("chat");
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  const create = async () => {
+    setOpening(true);
+    setError(null);
+    try {
+      const c = await api.createConversation(workspaceId);
+      clearDraft();
       setConversations((all) => [c, ...all]);
       setActive(c);
       setMessages([]);
-    }, (e) => setError(errorMessage(e)));
+      setView("chat");
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setOpening(false);
+    }
+  };
 
   const attach = async () => {
     setError(null);
@@ -101,7 +147,7 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
 
   const send = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!active || running || (!text.trim() && !attached)) return;
+    if (!active || running || opening || !hasKey || (!text.trim() && !attached)) return;
     setError(null);
     setRunning(true);
     try {
@@ -138,56 +184,56 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
   if (!visible && !running) return null;
   return (
     <div hidden={!visible} className="min-h-0 flex-1">
-      <div className="flex h-full min-h-0 gap-4">
-        <aside aria-label="Conversations" className="flex w-60 shrink-0 flex-col gap-2">
-          <label className="flex flex-col gap-1 text-sm">
-            Workspace
-            <select
-              className="h-9 rounded-md border border-input bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
-              value={workspaceId}
-              disabled={running}
-              onChange={(e) => (setWorkspaceId(e.target.value), setActive(null), setMessages([]))}
-            >
-              {workspaces.length === 0 && <option value="">No workspaces yet</option>}
-              {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-            </select>
-          </label>
-          <Button variant="outline" size="sm" disabled={!workspaceId || running} onClick={create}>
-            <Plus aria-hidden /> New conversation
-          </Button>
-          <ul className="flex min-h-0 flex-col gap-1 overflow-auto">
-            {conversations.map((c) => (
-              <li key={c.id}>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={running}
-                  aria-current={c.id === active?.id ? "true" : undefined}
-                  className="w-full justify-start truncate aria-[current=true]:bg-accent aria-[current=true]:font-semibold"
-                  onClick={() => open(c)}
-                >
-                  {c.title}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </aside>
-
-        <section aria-label="Conversation" className="flex min-w-0 flex-1 flex-col gap-3">
+      <Tabs.Root value={view} onValueChange={(value) => setView(value === "history" ? "history" : "chat")} className="flex h-full min-h-0 flex-col">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-border">
+          <Tabs.List aria-label="Chat views" className="flex gap-1">
+            <Tabs.Tab value="chat" className={tabClass}><MessageSquare aria-hidden className="size-4" /> Chat</Tabs.Tab>
+            <Tabs.Tab value="history" className={tabClass}><History aria-hidden className="size-4" /> History</Tabs.Tab>
+          </Tabs.List>
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 text-sm">
+              Workspace
+              <select
+                className="h-8 max-w-44 border border-input bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                value={workspaceId}
+                disabled={running || opening}
+                onChange={(event) => {
+                  setWorkspaceId(event.target.value);
+                  setConversations([]);
+                  setActive(null);
+                  setMessages([]);
+                  setError(null);
+                  clearDraft();
+                }}
+              >
+                {workspaces.length === 0 && <option value="">No workspaces yet</option>}
+                {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+              </select>
+            </label>
+            <Button disabled={!workspaceId || running || opening} onClick={create}>
+              <Plus aria-hidden /> New conversation
+            </Button>
+          </div>
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        <Tabs.Panel value="chat" keepMounted className="flex min-h-0 flex-1 flex-col gap-3 pt-3 data-hidden:hidden">
           {hasKey === false && (
             <p className="rounded-md border border-warning/60 p-3 text-sm">
               Add your Anthropic API key first.{" "}
               <Button variant="link" className="h-auto p-0" onClick={() => onNavigate("Overview")}>Open Overview</Button>
             </p>
           )}
-          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           {!active ? (
-            <p className="text-muted-foreground">Choose a conversation or start a new one. Replies come from the Anthropic API using your own key.</p>
+            <div className="grid min-h-52 flex-1 place-content-center gap-2 border-2 bg-card p-4 text-center">
+              <MessageSquare aria-hidden className="mx-auto size-6 text-brand" />
+              <p className="font-heading font-semibold">No open conversation</p>
+              <p className="text-sm text-muted-foreground">Start a new conversation or reopen one from History.</p>
+            </div>
           ) : (
             <>
               <p className="text-xs text-muted-foreground">Anthropic API · {active.model} · history is stored only on this computer</p>
               <ol aria-live="polite" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
-                {messages.map((m) => <Message key={m.id} m={m} model={active.model} onReview={reviewAgain} running={running} />)}
+                {messages.map((m) => <Message key={m.id} m={m} model={active.model} onReview={reviewAgain} running={running || opening} />)}
                 <div ref={bottom} />
               </ol>
               <form onSubmit={send} className="flex flex-col gap-2 border-t-2 border-border pt-3">
@@ -203,14 +249,14 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
                   aria-label="Message"
                   rows={3}
                   value={text}
-                  disabled={running}
+                  disabled={running || opening}
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && (e.ctrlKey || e.metaKey) && send()}
                   placeholder="Ask about your document… (Ctrl+Enter to send)"
                   className="resize-y rounded-md border border-input bg-background p-2 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
                 />
                 <div className="flex items-center gap-2">
-                  <Button type="button" variant="outline" size="sm" disabled={running} onClick={attach}>
+                  <Button type="button" variant="outline" size="sm" disabled={running || opening} onClick={attach}>
                     <Paperclip aria-hidden /> Attach document…
                   </Button>
                   {running ? (
@@ -221,14 +267,35 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
                       <span className="text-xs text-muted-foreground">Stopping keeps the partial reply; tokens already generated may still be billed.</span>
                     </>
                   ) : (
-                    <Button type="submit" size="sm" className="ml-auto" disabled={!hasKey || (!text.trim() && !attached)}>Send</Button>
+                    <Button type="submit" size="sm" className="ml-auto" disabled={opening || !hasKey || (!text.trim() && !attached)}>Send</Button>
                   )}
                 </div>
               </form>
             </>
           )}
-        </section>
-      </div>
+        </Tabs.Panel>
+        <Tabs.Panel value="history" className="mt-3 min-h-0 overflow-auto border-2 bg-card p-4">
+          {conversations.length ? (
+            <ul className="divide-y">
+              {conversations.map((c) => (
+                <li key={c.id}>
+                  <Button
+                    variant="ghost"
+                    disabled={running || opening}
+                    aria-current={c.id === active?.id ? "true" : undefined}
+                    className="my-1 w-full justify-start aria-[current=true]:bg-accent"
+                    onClick={() => selectConversation(c)}
+                  >
+                    <MessageSquare aria-hidden /> <span className="min-w-0 truncate">{c.title}</span>
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-sm text-muted-foreground">No conversations in this workspace yet.</p>
+          )}
+        </Tabs.Panel>
+      </Tabs.Root>
 
       <Dialog.Root open={!!review} onOpenChange={(o) => !o && setReview(null)}>
         {review && (
