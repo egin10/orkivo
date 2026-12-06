@@ -1,4 +1,4 @@
-<p align="center"><img src="apps/desktop/src-tauri/icons/128x128.png" width="72" alt="Orkivo icon"></p>
+<p align="center"><img src="apps/desktop/src-tauri/icons/source/icon.svg" width="96" alt="Orkivo icon"></p>
 <h1 align="center">Orkivo</h1>
 
 <p align="center"><b>A local-first desktop workspace for developers working with CLI agents.</b><br>
