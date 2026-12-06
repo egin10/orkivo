@@ -31,7 +31,7 @@ const PLANNED: Partial<Record<Section, string>> = {
 function useTheme() {
   const [dark, setDark] = useState(
     () => localStorage.getItem("theme") === "dark" ||
-      (!localStorage.getItem("theme") && window.matchMedia?.("(prefers-color-scheme: dark)").matches),
+      (!localStorage.getItem("theme")),
   );
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -51,9 +51,11 @@ export default function App() {
   };
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 border-r bg-sidebar p-3 text-sidebar-foreground">
-        <div className="mb-3 flex items-center gap-2 px-2 text-lg font-semibold">
-          <span aria-hidden className="size-2.5 rounded-full bg-brand" />
+      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground">
+        <div className="mb-3 flex items-center gap-2.5 border-b-2 border-sidebar-border px-2 pb-3 font-heading text-lg font-bold tracking-widest">
+          <span aria-hidden="true" className="orkivo-mark">
+            {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
+          </span>
           Orkivo
         </div>
         {SECTIONS.map((s) => (
@@ -61,7 +63,7 @@ export default function App() {
             key={s}
             variant="ghost"
             // Active page: tinted background, bold label and a brand bar (not colour alone).
-            className="justify-start aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold aria-[current=page]:shadow-[inset_3px_0_0_var(--brand)]"
+            className="justify-start aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold aria-[current=page]:shadow-[inset_4px_0_0_var(--brand)]"
             aria-current={s === section ? "page" : undefined}
             onClick={() => setSection(s)}
           >
@@ -84,7 +86,7 @@ export default function App() {
         </Button>
       </nav>
       <main className="flex min-w-0 flex-1 flex-col overflow-auto p-6">
-        <h1 className="mb-4 text-2xl font-semibold">{section}</h1>
+        <h1 className="mb-4 border-b-2 border-border pb-3 font-heading text-2xl font-semibold">{section}</h1>
         {section === "Overview" && <Providers />}
         {section === "Workspaces" && <Workspaces onStartSession={openSession} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}

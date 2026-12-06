@@ -123,7 +123,16 @@ export function SessionTerminal({
 
   useEffect(() => {
     // Links are not enabled: terminal output is untrusted.
-    const t = new Terminal({ fontSize: 13 });
+    // The terminal stays dark in both app palettes for consistent ANSI rendering.
+    const colors = getComputedStyle(document.documentElement);
+    const t = new Terminal({
+      fontSize: 13,
+      theme: {
+        background: colors.getPropertyValue("--terminal").trim(),
+        foreground: colors.getPropertyValue("--terminal-foreground").trim(),
+        cursor: colors.getPropertyValue("--terminal-cursor").trim(),
+      },
+    });
     const f = new FitAddon();
     t.loadAddon(f);
     t.open(host.current!);
@@ -238,7 +247,7 @@ export function SessionTerminal({
   return (
     // Single terminal panel for Developer Alpha; the column layout leaves room for further panels later.
     <div hidden={!visible} className="flex min-h-0 flex-1 flex-col gap-4">
-      <section ref={setupRef} aria-label="Session setup" className="flex flex-col gap-3 rounded-xl border bg-card p-4">
+      <section ref={setupRef} aria-label="Session setup" className="flex flex-col gap-3 rounded-xl border-2 bg-card p-4">
         <div className="flex flex-wrap items-end gap-3">
           {id && ws && sel ? (
             // While running, show the active choice as full-contrast text, not as dimmed disabled selects.
@@ -320,8 +329,8 @@ export function SessionTerminal({
           </p>
         )}
       </section>
-      <div ref={host} className="min-h-80 flex-1 overflow-hidden rounded-xl border bg-black p-2" aria-label="Terminal" />
-      <section aria-label="Session history" className="max-h-56 overflow-auto rounded-xl border bg-card p-4">
+      <div ref={host} className="min-h-80 flex-1 overflow-hidden rounded-xl border-2 bg-terminal p-2" aria-label="Terminal" />
+      <section aria-label="Session history" className="max-h-56 overflow-auto rounded-xl border-2 bg-card p-4">
         <h2 className="mb-2 text-sm font-semibold">Recent sessions</h2>
         {history.length === 0 ? (
           <p className="text-sm text-muted-foreground">No sessions yet.</p>
@@ -375,7 +384,7 @@ const BADGES: Record<Badge, { label: string; Icon: typeof Play; tone: string }> 
 function StateBadge({ state }: { state: Badge }) {
   const { label, Icon, tone } = BADGES[state];
   return (
-    <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs font-medium ${tone}`}>
+    <span className={`inline-flex items-center gap-1 rounded-sm border px-2 py-0.5 text-xs font-medium ${tone}`}>
       <Icon aria-hidden className="size-3.5" />
       {label}
     </span>
