@@ -73,3 +73,50 @@ pub fn signal_group(pid: u32, kill: bool) {
         let _ = kill_process_group(pid, sig);
     }
 }
+
+/// SIGKILLs every process left in the session the child leads (sid = child pid). Catches
+/// descendants that moved to their own process group, such as MCP servers started by Codex
+/// app-server (ADR 0008). A process that called `setsid` itself is out of reach.
+#[cfg(unix)]
+pub fn kill_session(sid: u32) {
+    use rustix::process::{Pid, Signal, kill_process};
+    for pid in session_members(sid) {
+        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, Signal::KILL); // ESRCH is expected during cleanup
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn session_members(sid: u32) -> Vec<u32> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|pid| {
+            // /proc/<pid>/stat: "pid (comm) state ppid pgrp session ..."; comm may hold spaces.
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|st| {
+                    let rest = &st[st.rfind(')')? + 1..];
+                    rest.split_whitespace().nth(3)?.parse::<u32>().ok()
+                })
+                == Some(sid)
+        })
+        .collect()
+}
+
+/// shortcut: uses `pgrep -s` because macOS has no /proc; untested until macOS UAT (P6-07).
+#[cfg(all(unix, not(target_os = "linux")))]
+fn session_members(sid: u32) -> Vec<u32> {
+    std::process::Command::new("/usr/bin/pgrep")
+        .args(["-s", &sid.to_string()])
+        .output()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+}

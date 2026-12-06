@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import type { Channel } from "@tauri-apps/api/core";
 import { Chat, replyUsage, usageSummary } from "./Chat";
+import { Workbench } from "./Workbench";
 import type { ChatMessage, Conversation, TurnEvent } from "./ipc";
 
 const ws = { id: "w1", name: "Notes", rootPath: null, category: null, createdAt: "", updatedAt: "" };
@@ -20,6 +21,8 @@ let calls: { cmd: string; args: Record<string, unknown> }[];
 let finish: ((m: ChatMessage) => void) | null;
 let channel: Channel<TurnEvent> | null;
 let sendError: unknown;
+let workspaceFolder: string | null;
+let workspaceGit: boolean;
 let attachmentStatus: "changed" | "missing";
 
 beforeEach(() => {
@@ -28,11 +31,19 @@ beforeEach(() => {
   channel = null;
   sendError = null;
   attachmentStatus = "changed";
+  workspaceFolder = null;
+  workspaceGit = false;
   mockIPC((cmd, args) => {
     calls.push({ cmd, args: args as Record<string, unknown> });
     switch (cmd) {
       case "list_workspaces":
-        return [ws];
+        return [{ ...ws, rootPath: workspaceFolder }];
+      case "workspace_has_git":
+        return workspaceGit;
+      case "list_workspace_files":
+        return { entries: [{ name: "brief.txt", kind: "file" }], truncated: false };
+      case "list_workspace_changes":
+        return [];
       case "has_api_key":
         return true;
       case "list_conversations":
@@ -49,6 +60,7 @@ beforeEach(() => {
         };
       case "pick_attachment":
         return "/d/brief.txt";
+      case "preview_workspace_attachment":
       case "preview_attachment":
         return { path: "/d/brief.txt", name: "brief.txt", size: 13, sha256: "abc123abc123abc1", content: "Budget is 10." };
       case "send_message":
@@ -57,12 +69,8 @@ beforeEach(() => {
         return new Promise<ChatMessage>((resolve) => (finish = resolve));
       case "cancel_turn":
       case "reapprove_attachment":
+      case "delete_conversation":
         return null;
-      case "list_profiles":
-        return [
-          { id: "summarize", name: "Summarize", description: "A short summary." },
-          { id: "qa", name: "Answer questions", description: "Grounded answers." },
-        ];
       case "create_conversation":
         return { ...conv, id: "c2", title: "New conversation", profile: (args as { profile: string }).profile };
       case "save_markdown":
@@ -80,10 +88,10 @@ const emit = (e: TurnEvent) => (channel!.onmessage as (e: TurnEvent) => void)(e)
 
 test("history reopens with attachment status, fallback note and a re-approval action", async () => {
   render(<Chat visible />);
-  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   expect(await screen.findByText("Old answer")).toBeVisible();
-  expect(screen.getByRole("tab", { name: "Chat" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.queryByRole("dialog", { name: "Chat history" })).toBeNull();
   expect(screen.getByText(/File changed/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
   expect(screen.getByText(/answered by claude-opus-4-8 \(fallback\)/)).toBeTruthy();
@@ -91,7 +99,7 @@ test("history reopens with attachment status, fallback note and a re-approval ac
 
 test("a document is shown with its destination before approval, then streamed and stopped", async () => {
   render(<Chat visible />);
-  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(await screen.findByRole("button", { name: /Attach document/ }));
 
@@ -125,7 +133,7 @@ test("a document is shown with its destination before approval, then streamed an
 test("a blocked send keeps its reason visible after the history reloads", async () => {
   sendError = { code: "ATTACHMENT_CHANGED", message: "“old.txt” changed or is missing since it was approved" };
   render(<Chat visible />);
-  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.type(await screen.findByRole("textbox", { name: "Message" }), "Again");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -133,19 +141,28 @@ test("a blocked send keeps its reason visible after the history reloads", async 
   expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
 });
 
-test("a new conversation uses the chosen agent profile", async () => {
+test("the first message creates a conversation without a preset", async () => {
   render(<Chat visible />);
-  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Agent" }), "qa");
-  expect(screen.getByText(/agent “Answer questions”: Grounded answers\./)).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: /New conversation/ }));
-  expect(calls.find((c) => c.cmd === "create_conversation")!.args).toEqual({ workspaceId: "w1", profile: "qa" });
-  expect(await screen.findByText(/Answer questions · Claude|Answer questions · Anthropic API/)).toBeTruthy();
+  await userEvent.type(await screen.findByRole("textbox", { name: "Message" }), "Hello");
+  expect(screen.queryByRole("button", { name: "New conversation" })).toBeNull();
+  expect(calls.some((call) => call.cmd === "create_conversation")).toBe(false);
+  await userEvent.keyboard("{Shift>}{Enter}{/Shift}world");
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Hello\nworld");
+  expect(calls.some((call) => call.cmd === "create_conversation")).toBe(false);
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(channel).toBeTruthy());
+  expect(calls.find((call) => call.cmd === "create_conversation")?.args)
+    .toEqual({ workspaceId: "w1", profile: null });
+  expect(calls.find((call) => call.cmd === "send_message")?.args.turn)
+    .toMatchObject({ conversationId: "c2", text: "Hello\nworld" });
+  expect(screen.queryByRole("combobox", { name: "Agent" })).toBeNull();
+  expect(calls.some((call) => call.cmd === "list_profiles")).toBe(false);
 });
 
 test("a missing file can be selected again and approved", async () => {
   attachmentStatus = "missing";
   render(<Chat visible />);
-  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   expect(await screen.findByText(/File missing/)).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "Select the file again" }));
@@ -158,14 +175,14 @@ test("a missing file can be selected again and approved", async () => {
 
 test("a reply and the whole conversation can be saved as Markdown", async () => {
   render(<Chat visible simple />);
-  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(await screen.findByRole("button", { name: "Save as Markdown" }));
   expect(calls.find((c) => c.cmd === "save_markdown")!.args).toEqual({ conversationId: "c1", messageId: "r0" });
   expect((await screen.findByRole("status")).textContent).toContain("Saved to /home/r/Budget review.md");
   await userEvent.click(screen.getByRole("button", { name: /Save conversation as Markdown/ }));
   expect(calls.filter((c) => c.cmd === "save_markdown")[1].args).toEqual({ conversationId: "c1", messageId: null });
-  expect(screen.getByText(/Summarize · Claude · history is stored only on this computer/)).toBeTruthy();
+  expect(screen.getByText(/Claude · history is stored only on this computer/)).toBeTruthy();
 });
 
 test("a rejected key keeps the first-run card open with the reason", async () => {
@@ -203,7 +220,8 @@ test("a working key shows its confirmation until a conversation starts", async (
   await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-good");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(await screen.findByText(/The key works/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: /New conversation/ }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Message" }), "Hello");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(screen.queryByLabelText("Anthropic API key")).toBeNull());
 });
 
@@ -216,4 +234,64 @@ test("usage shows reported tokens, marks gaps and is not a bill", () => {
   expect(usageSummary([done, failed, { ...done, state: "STREAMING" }])).toBe(
     "Tokens in this conversation: 1,200 in · 5 out, as reported by the Anthropic API; 1 of 2 replies not reported. Not a bill.",
   );
+});
+
+test("a conversation can be deleted from History after confirming; files are not mentioned as deleted", async () => {
+  render(<Chat visible simple />);
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
+  await userEvent.click(screen.getByRole("button", { name: "History" }));
+  await userEvent.click(screen.getByRole("button", { name: "Delete “Budget review”" }));
+  expect(screen.getByText(/Your documents and any Markdown files you saved are not touched/)).toBeTruthy();
+  expect(calls.some((c) => c.cmd === "delete_conversation")).toBe(false);
+  await userEvent.click(screen.getByRole("button", { name: "Delete conversation" }));
+  expect(calls.find((c) => c.cmd === "delete_conversation")!.args).toEqual({ id: "c1" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Budget review" })).toBeNull());
+  expect(await screen.findByText("No conversations in this workspace yet.")).toBeTruthy();
+});
+
+test("chat tabs keep drafts separate and closing a tab does not delete history", async () => {
+  const user = userEvent.setup();
+  render(<Workbench kind="chat" visible />);
+  await user.click(screen.getByRole("button", { name: "History" }));
+  await user.click(await screen.findByRole("button", { name: "Budget review" }));
+  await user.type(await screen.findByRole("textbox", { name: "Message" }), "Draft one");
+
+  await user.click(screen.getByRole("button", { name: "Add chat tab" }));
+  expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "Draft two");
+
+  await user.click(screen.getByRole("tab", { name: "Budget review" }));
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Draft one");
+  await user.click(screen.getByRole("tab", { name: "New chat" }));
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Draft two");
+  await user.click(screen.getByRole("button", { name: "Close chat tab" }));
+  expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Draft one");
+  expect(calls.some((call) => call.cmd === "delete_conversation")).toBe(false);
+});
+
+test("Chat browses workspace files and asks before attaching; Changes requires Git", async () => {
+  workspaceFolder = "/d";
+  const user = userEvent.setup();
+  const { unmount } = render(<Chat visible />);
+  await waitFor(() => expect(calls.some((call) => call.cmd === "workspace_has_git")).toBe(true));
+  expect(screen.queryByRole("button", { name: "Changes" })).toBeNull();
+  unmount();
+
+  workspaceGit = true;
+  render(<Chat visible />);
+  expect(await screen.findByRole("button", { name: "Changes" })).toBeVisible();
+  await user.click(await screen.findByRole("button", { name: "Files" }));
+  await user.click(await screen.findByRole("button", { name: "Review brief.txt as attachment" }));
+
+  const confirmation = await screen.findByRole("dialog", { name: "Send this document?" });
+  expect(confirmation).toHaveTextContent("api.anthropic.com");
+  expect(confirmation).toHaveTextContent("Budget is 10.");
+  expect(calls).toContainEqual({
+    cmd: "preview_workspace_attachment", args: { workspaceId: "w1", path: "brief.txt" },
+  });
+  expect(calls.some((call) => call.cmd === "create_conversation" || call.cmd === "send_message")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Approve and attach" }));
+  expect(await screen.findByText(/brief\.txt · 13 B · approved/)).toBeVisible();
+  expect(calls.some((call) => call.cmd === "create_conversation" || call.cmd === "send_message")).toBe(false);
 });

@@ -192,6 +192,30 @@ impl Store {
         Ok(())
     }
 
+    /// "Delete all Orkivo data": every workspace (and by cascade its sessions, conversations,
+    /// messages, attachment and export records) and every connection profile. Files on disk
+    /// are never touched. Refused while a session is active.
+    pub async fn delete_all(&self) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_sessions
+             WHERE state IN ('CREATED', 'STARTING', 'RUNNING', 'STOPPING')",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        if active > 0 {
+            return Err(Error::Conflict("a session is still running".into()));
+        }
+        sqlx::query("DELETE FROM workspaces")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM connection_profiles")
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn list_profiles(&self) -> Result<Vec<ConnectionProfile>> {
         Ok(
             sqlx::query_as("SELECT * FROM connection_profiles ORDER BY provider_kind")
@@ -455,6 +479,34 @@ mod tests {
             ("/b", "f2")
         );
         assert_eq!(store.list_profiles().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delete_all_waits_for_sessions_and_keeps_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store(&tmp).await;
+        let w = store
+            .create_workspace(ws("W", Some(tmp.path())))
+            .await
+            .unwrap();
+        let p = store
+            .upsert_profile(ProviderKind::ClaudeCode, "Claude", "/c", "f")
+            .await
+            .unwrap();
+        store.insert_session("s1", &w.id, &p.id).await.unwrap();
+        assert_eq!(store.delete_all().await.unwrap_err().code(), "CONFLICT");
+        store
+            .set_session_state("s1", SessionState::Exited, Some(0))
+            .await
+            .unwrap();
+        store.delete_all().await.unwrap();
+        assert!(store.list_workspaces().await.unwrap().is_empty());
+        assert!(store.list_profiles().await.unwrap().is_empty());
+        assert!(store.list_sessions(10).await.unwrap().is_empty());
+        assert!(
+            tmp.path().join("t.db").exists(),
+            "the workspace folder is untouched"
+        );
     }
 
     #[tokio::test]

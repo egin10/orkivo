@@ -180,7 +180,7 @@ export function friendlyError(e: unknown): string {
     case "CREDENTIAL_STORE_UNAVAILABLE":
       return "Your computer's password store is not available, so the key cannot be saved or read. Unlock or set up the system keyring, then try again.";
     case "BUSY":
-      return "A reply is still being written in this conversation. Wait for it, or press Stop.";
+      return "A reply or session is still running. Wait for it, or press Stop.";
     case "PROVIDER_ERROR":
       return providerHint(e.message);
     default:
@@ -201,6 +201,12 @@ function sessionChannel(onOutput: (seq: number, data: Uint8Array) => void, onEve
   };
   return ch;
 }
+
+export type WorkspaceDirectory = {
+  entries: { name: string; kind: "directory" | "link" | "file" }[];
+  truncated: boolean;
+};
+export type WorkspaceChange = { path: string; status: string };
 
 export const api = {
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
@@ -241,6 +247,15 @@ export const api = {
   ackSessionOutput: (id: string, total: number) => invoke<void>("ack_session_output", { id, total }),
   stopSession: (id: string) => invoke<void>("stop_session", { id }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  listWorkspaceFiles: (workspaceId: string, path: string) =>
+    invoke<WorkspaceDirectory>("list_workspace_files", { workspaceId, path }),
+  workspaceHasGit: (workspaceId: string) => invoke<boolean>("workspace_has_git", { workspaceId }),
+  previewWorkspaceAttachment: (workspaceId: string, path: string) =>
+    invoke<AttachmentPreview>("preview_workspace_attachment", { workspaceId, path }),
+  listWorkspaceChanges: (workspaceId: string) =>
+    invoke<WorkspaceChange[] | null>("list_workspace_changes", { workspaceId }),
+  workspaceChangeDiff: (workspaceId: string, path: string) =>
+    invoke<string>("workspace_change_diff", { workspaceId, path }),
   listSessions: () => invoke<SessionRecord[]>("list_sessions"),
   /** Write-only: no command returns the stored key. */
   setApiKey: (key: string) => invoke<void>("set_api_key", { key }),
@@ -252,6 +267,13 @@ export const api = {
   /** Opens the native save dialog; resolves with the saved path, or null if cancelled. */
   saveMarkdown: (conversationId: string, messageId: string | null) =>
     invoke<string | null>("save_markdown", { conversationId, messageId }),
+  /** Deletes the conversation's records; documents and saved files stay. */
+  deleteConversation: (id: string) => invoke<void>("delete_conversation", { id }),
+  dataFolder: () => invoke<string>("data_folder"),
+  /** Opens a folder picker; resolves with the new export folder, or null if cancelled. */
+  exportAllHistory: () => invoke<string | null>("export_all_history"),
+  /** `confirm` must be the word DELETE. */
+  deleteAllData: (confirm: string) => invoke<void>("delete_all_data", { confirm }),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
   createConversation: (workspaceId: string, profile: string | null) =>
     invoke<Conversation>("create_conversation", { workspaceId, profile }),

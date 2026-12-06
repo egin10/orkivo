@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Folder, FolderOpen, Moon, Play, Sun } from "lucide-react";
+import { Folder, FolderOpen, MessageSquare, Moon, Play, Settings as SettingsIcon, Sun, Terminal } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -7,8 +7,10 @@ import { AlertDialog, AlertDialogContent, Dialog, DialogContent } from "@/compon
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
 import { ApiKeyCard } from "@/ApiKey";
-import { Chat } from "@/Chat";
-import { SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
+import { Workbench } from "@/Workbench";
+import { Office } from "@/Office";
+import { PrivacyCard } from "@/Privacy";
+import type { LiveSession, SessionRequest } from "@/Terminal";
 
 const SECTIONS = [
   "Overview",
@@ -21,10 +23,10 @@ const SECTIONS = [
   "Skills",
   "Settings",
 ] as const;
-type Section = (typeof SECTIONS)[number] | "Documents";
+type Section = (typeof SECTIONS)[number];
 type Mode = "simple" | "advanced";
-/** Simple Mode: documents only, no terminal, Git or CLI wording. */
-const SIMPLE_SECTIONS: Section[] = ["Documents", "Workspaces", "Settings"];
+/** Simple Mode: chat and workspaces without terminal, Git or CLI navigation. */
+const SIMPLE_SECTIONS: Section[] = ["Chat", "Workspaces", "Settings"];
 
 const PLANNED: Partial<Record<Section, string>> = {
   "AI Agents": "Agent profiles are planned for Phase 05.",
@@ -41,8 +43,7 @@ function useMode() {
 
 function useTheme() {
   const [dark, setDark] = useState(
-    () => localStorage.getItem("theme") === "dark" ||
-      (!localStorage.getItem("theme")),
+    () => localStorage.getItem("theme") !== "light",
   );
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -54,14 +55,30 @@ function useTheme() {
 export default function App() {
   const [mode, setMode] = useMode();
   const simple = mode === "simple";
-  const [section, setSection] = useState<Section>(simple ? "Documents" : "Overview");
+  const [section, setSection] = useState<Section>(simple ? "Chat" : "Overview");
   const [dark, toggleTheme] = useTheme();
-  const sections = simple ? SIMPLE_SECTIONS : SECTIONS;
-  const switchMode = (m: Mode) => {
-    setMode(m);
-    setSection("Settings");
+  const sections = (simple ? SIMPLE_SECTIONS : SECTIONS).filter((item) => item !== "Settings");
+  const [live, setLive] = useState<Record<string, LiveSession>>({});
+  const workspaceSessions = new Map<string, [string, LiveSession][]>();
+  for (const entry of Object.entries(live)) {
+    const [, session] = entry;
+    const group = workspaceSessions.get(session.workspaceId) ?? [];
+    group.push(entry);
+    workspaceSessions.set(session.workspaceId, group);
+  }
+  const isChat = section === "Chat";
+  const isSessions = section === "Sessions";
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    if (next === "simple" && !SIMPLE_SECTIONS.includes(section)) setSection("Chat");
   };
-  const [live, setLive] = useState<LiveSession | null>(null);
+  const [terminalFocus, setTerminalFocus] = useState<{ key: string } | null>(null);
+  const [terminalEnabled, setTerminalEnabled] = useState(!simple);
+  if (!simple && !terminalEnabled) setTerminalEnabled(true);
+  const openTerminal = (key: string) => {
+    setTerminalFocus({ key });
+    setSection("Sessions");
+  };
   const [sessionRequest, setSessionRequest] = useState<SessionRequest | null>(null);
   const openSession = (workspaceId: string) => {
     setSessionRequest((r) => ({ workspaceId, n: (r?.n ?? 0) + 1 }));
@@ -69,12 +86,15 @@ export default function App() {
   };
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground">
-        <div className="mb-3 flex items-center gap-2.5 border-b-2 border-sidebar-border px-2 pb-3 font-heading text-lg font-bold tracking-widest">
-          <span aria-hidden="true" className="orkivo-mark">
-            {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
-          </span>
-          Orkivo
+      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 overflow-auto border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground">
+        <div className="office-sky office-brand mb-3 font-heading text-lg font-bold tracking-widest">
+          <div className="office-skyline" aria-hidden="true"><span /><span /><span /></div>
+          <div className="relative flex items-center gap-2.5">
+            <span aria-hidden="true" className="orkivo-mark">
+              {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
+            </span>
+            <span>Orkivo</span>
+          </div>
         </div>
         {sections.map((s) => (
           <Button
@@ -88,25 +108,50 @@ export default function App() {
             {s}
           </Button>
         ))}
-        {live && (
-          // Visible on every page: which session runs, and one click to the page with Stop.
-          <Button
-            variant="ghost"
-            size="sm"
-            className="mt-2 h-auto justify-start py-1.5 text-left whitespace-normal"
-            onClick={() => setSection("Sessions")}
-          >
-            <Play aria-hidden className="text-success" /> <span>Running · {live.provider} · {live.workspace}</span>
-          </Button>
+        {!simple && workspaceSessions.size > 0 && (
+          <section aria-label="Active workspace sessions" className="mt-3 space-y-3 border-t-2 border-sidebar-border pt-3">
+            {[...workspaceSessions].map(([workspaceId, entries]) => (
+              <div key={workspaceId} className="min-w-0">
+                <div className="flex items-center gap-2 px-2 font-mono text-xs font-semibold text-muted-foreground">
+                  <Folder aria-hidden className="size-3.5 shrink-0" />
+                  <span className="truncate">{entries[0][1].workspace}</span>
+                </div>
+                {entries.map(([key, session]) => (
+                  <Button key={key} variant="ghost" size="sm"
+                    className="mt-1 w-full justify-start pl-5"
+                    aria-label={`Running · ${session.provider} · ${session.workspace}`}
+                    onClick={() => openTerminal(key)}>
+                    <span aria-hidden="true" className="size-2 shrink-0 bg-success" />
+                    <span className="truncate">{session.provider}</span>
+                  </Button>
+                ))}
+              </div>
+            ))}
+          </section>
         )}
-        <Button variant="ghost" className="mt-auto justify-start" onClick={toggleTheme}>
-          {dark ? <Sun /> : <Moon />} {dark ? "Light mode" : "Dark mode"}
-        </Button>
+        <div className="mt-auto flex items-center gap-1 border-t-2 border-sidebar-border pt-2">
+          <Button variant="ghost" size="icon" aria-label="Settings" title="Settings"
+            className="aria-[current=page]:bg-sidebar-accent"
+            aria-current={section === "Settings" ? "page" : undefined} onClick={() => setSection("Settings")}>
+            <SettingsIcon aria-hidden />
+          </Button>
+          <Button variant="ghost" size="icon"
+            aria-label={simple ? "Switch to Advanced Mode" : "Switch to Simple Mode"}
+            title={simple ? "Switch to Advanced Mode" : "Switch to Simple Mode"}
+            onClick={() => switchMode(simple ? "advanced" : "simple")}>
+            {simple ? <Terminal aria-hidden /> : <MessageSquare aria-hidden />}
+          </Button>
+          <Button variant="ghost" size="icon" aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+            title={dark ? "Light mode" : "Dark mode"} onClick={toggleTheme}>
+            {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
+          </Button>
+        </div>
       </nav>
-      <main className="flex min-w-0 flex-1 flex-col overflow-auto p-6">
-        <h1 className="mb-4 border-b-2 border-border pb-3 font-heading text-2xl font-semibold">{section}</h1>
+      <main className={`flex min-w-0 flex-1 flex-col ${isChat ? "overflow-hidden p-3 sm:p-4" : isSessions ? "overflow-auto p-3" : "overflow-auto p-6"}`}>
+        <h1 className={isChat || isSessions ? "sr-only" : "mb-4 border-b-2 border-border pb-3 font-heading text-2xl font-semibold"}>{section}</h1>
         {section === "Overview" && (
           <div className="flex flex-col gap-4">
+            <Office live={live} onSession={openTerminal} onWorkspace={openSession} onManage={() => setSection("Workspaces")} />
             <Providers />
             <ApiKeyCard />
           </div>
@@ -114,12 +159,18 @@ export default function App() {
         {section === "Workspaces" && <Workspaces simple={simple} onStartSession={openSession} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
         {/* Simple Mode has no terminal; a session started in Advanced Mode stays mounted until it ends. */}
-        {(!simple || live) && (
-          <SessionTerminal visible={section === "Sessions"} onLive={setLive} request={sessionRequest} onNavigate={setSection} />
+        {terminalEnabled && (
+          <Workbench kind="terminal" visible={section === "Sessions"} onLive={setLive} request={sessionRequest} focusKey={terminalFocus} onNavigate={setSection} />
         )}
-        <Chat visible={section === "Chat" || section === "Documents"} simple={simple} />
-        {section === "Settings" && <Settings mode={mode} onMode={switchMode} />}
+        <Workbench kind="chat" visible={section === "Chat"} simple={simple} />
+        {section === "Settings" && <Settings simple={simple} />}
         {!simple && PLANNED[section] && <Empty text={PLANNED[section]} />}
+        {!simple && !isChat && !isSessions && (
+          <footer className="mt-auto flex flex-wrap items-center justify-between gap-2 border-t-2 border-border pt-2 font-mono text-xs text-muted-foreground">
+            <span>Local machine</span>
+            <span>{Object.keys(live).length ? `${Object.keys(live).length} active` : "No active terminal"}</span>
+          </footer>
+        )}
       </main>
     </div>
   );
@@ -188,28 +239,11 @@ function Providers() {
   );
 }
 
-function Settings({ mode, onMode }: { mode: Mode; onMode: (m: Mode) => void }) {
+function Settings({ simple }: { simple: boolean }) {
   return (
     <div className="flex flex-col gap-4">
-      <Card>
-        <CardHeader>
-          <CardTitle>Mode</CardTitle>
-          <CardDescription>
-            Simple shows documents and chat only. Advanced adds terminal sessions with Claude Code or Codex CLI and developer details.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div role="radiogroup" aria-label="Mode" className="flex gap-2">
-            {(["simple", "advanced"] as const).map((m) => (
-              <Button key={m} role="radio" aria-checked={mode === m} variant={mode === m ? "default" : "outline"} onClick={() => onMode(m)}>
-                {m === "simple" ? "Simple" : "Advanced"}
-              </Button>
-            ))}
-          </div>
-        </CardContent>
-      </Card>
-      <ApiKeyCard guide={mode === "simple"} />
-      <p className="text-sm text-muted-foreground">Theme can be toggled from the sidebar.</p>
+      <ApiKeyCard guide={simple} />
+      <PrivacyCard />
     </div>
   );
 }

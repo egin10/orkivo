@@ -239,10 +239,11 @@ impl Supervisor {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        // The leader is gone; remove anything left in its process group (no orphans).
+        // The leader is gone; remove anything left in its process group or session (no orphans).
         #[cfg(unix)]
         if let Some(pid) = s.pid {
             pty::signal_group(pid, true);
+            pty::kill_session(pid);
         }
         {
             s.flow.lock().unwrap().draining = true;
@@ -644,6 +645,35 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
         assert!(!alive(&pid), "grandchild {pid} orphaned");
         assert_eq!(e.sup.stop(&rec.id).unwrap_err().code(), "NOT_FOUND");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_also_kills_children_in_their_own_process_group() {
+        let e = env(Limits::default()).await;
+        // `set -m` puts the background job in its own process group, as Codex does for MCP servers.
+        let p = profile(
+            &e,
+            r#"set -m; sleep 300 & echo "bg:$!:"; while :; do sleep 1; done"#,
+        )
+        .await;
+        let ev = Events::default();
+        let rec = e.sup.start(&e.ws, &p, 24, 80, ev.sink()).await.unwrap();
+        ev.wait_for("bg pid", |ev| ev.text().contains(":\r\n"))
+            .await;
+        let text = ev.text();
+        let pid = text
+            .split("bg:")
+            .nth(1)
+            .unwrap()
+            .split(':')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(alive(&pid));
+        e.sup.stop(&rec.id).unwrap();
+        ev.wait_for("exit", |ev| ev.exit().is_some()).await;
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!alive(&pid), "child {pid} in its own group orphaned");
     }
 
     #[tokio::test(flavor = "multi_thread")]

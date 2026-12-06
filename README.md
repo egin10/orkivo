@@ -2,7 +2,7 @@
 
 Every AI. Every Agent. Everyone.
 
-Status: Phase 00 foundation and feasibility spikes. This is not a usable product yet; see docs/PHASE_00_REPORT.md. Start with START_HERE.md. See [the roadmap](docs/ROADMAP.md) for the Developer Alpha, Universal Alpha, and Public Beta sequence. AGENTS.md and CLAUDE.md govern AI-assisted implementation. Architecture decisions are in docs/adr/.
+Status: Public Beta candidate (Phase 06), Linux x64 only; see docs/PHASE_06_REPORT.md. Start with START_HERE.md. See [the roadmap](docs/ROADMAP.md) for the Developer Alpha, Universal Alpha, and Public Beta sequence. AGENTS.md and CLAUDE.md govern AI-assisted implementation. Architecture decisions are in docs/adr/.
 
 ## Layout
 ```
@@ -39,3 +39,15 @@ cargo test --workspace
 No test calls a paid AI provider or reads credentials. The IPC smoke test runs `claude --version` / `codex --version` if they are on PATH.
 
 App data (SQLite DB) lives in the OS app-data dir for `dev.orkivo.desktop` (Linux: `~/.local/share/dev.orkivo.desktop/`).
+
+## Install and uninstall (Linux x64, Beta)
+Installers are unsigned and come from a manual CI run (artifact `orkivo-linux-x64`) or from `npm run tauri build -- --bundles deb,appimage` (output in `target/release/bundle/`). macOS and Windows are not supported in this Beta.
+
+- **AppImage** (any distribution): `chmod +x Orkivo_*.AppImage`, then run it. Uninstall: delete the file.
+- **.deb** (Debian, Ubuntu): `sudo apt install ./Orkivo_*_amd64.deb`. Uninstall: `sudo apt remove orkivo`.
+
+Uninstalling removes the program only. Your data stays until you remove it:
+- Conversations and settings: `~/.local/share/dev.orkivo.desktop/`. Remove it with `rm -r ~/.local/share/dev.orkivo.desktop`, or first use **Settings → Delete all Orkivo data** inside the app.
+- The API key: in the system password store under `dev.orkivo.desktop`. "Delete all Orkivo data" removes it; otherwise use your keyring tool (for example Seahorse or KWalletManager).
+- Documents you attached and Markdown files you saved are yours and are never removed by Orkivo.
+- Anthropic keeps API data according to its own policy; deleting here does not affect it.

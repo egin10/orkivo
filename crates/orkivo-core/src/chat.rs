@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
@@ -338,6 +338,36 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes one conversation with its messages, attachment records and export records.
+    /// The user's documents and saved Markdown files are never touched.
+    pub async fn delete_conversation(&self, id: &str) -> Result<()> {
+        let done = sqlx::query("DELETE FROM conversations WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Every conversation as `(file name, Markdown)`, for "Export all history".
+    pub async fn all_markdown(&self) -> Result<Vec<(String, String)>> {
+        let ids: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, title FROM conversations ORDER BY created_at")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = Vec::with_capacity(ids.len());
+        for (id, title) in ids {
+            let detail = self.get_conversation(&id).await?;
+            out.push((
+                format!("{} {}.md", file_stem(&title), &id[..8]),
+                to_markdown(&detail, None)?,
+            ));
+        }
+        Ok(out)
+    }
+
     /// Startup reconciliation: a reply still streaming belongs to a previous process.
     pub async fn reconcile_interrupted_turns(&self) -> Result<u64> {
         Ok(
@@ -454,6 +484,36 @@ pub fn to_markdown(detail: &ConversationDetail, message_id: Option<&str>) -> Res
     Ok(out)
 }
 
+/// A file-name-safe version of a title: letters, digits, spaces and dashes, at most 60 chars.
+pub fn file_stem(title: &str) -> String {
+    let s: String = title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    s.trim().to_owned()
+}
+
+/// Writes the export into a new folder inside `parent`, so no existing file is overwritten.
+/// Returns the new folder.
+pub fn write_export(parent: &Path, stamp: &str, files: &[(String, String)]) -> Result<PathBuf> {
+    if !parent.is_absolute() {
+        return Err(Error::InvalidInput("export folder must be absolute".into()));
+    }
+    let dir = parent.join(format!("Orkivo export {stamp}"));
+    std::fs::create_dir(&dir)?; // fails if it already exists
+    for (name, text) in files {
+        write_atomic(&dir.join(name), text)?;
+    }
+    Ok(dir)
+}
+
 /// Writes `text` to a temporary file next to `path`, then renames it over `path`, so a
 /// failure never leaves a half-written file.
 pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
@@ -522,6 +582,10 @@ impl Turns {
             .get(conversation_id)
             .map(CancellationToken::cancel)
             .ok_or(Error::NotRunning)
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
     }
 
     pub fn cancel_all(&self) {
@@ -1072,5 +1136,43 @@ mod tests {
         drop(g);
         assert_eq!(t.cancel("c").unwrap_err().code(), "NOT_RUNNING");
         t.begin("c").unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_conversation_and_export_all_leave_user_files_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, c) = setup(&tmp).await;
+        let doc = tmp.path().join("doc.txt");
+        std::fs::write(&doc, "mine").unwrap();
+        store
+            .record_export(&c.id, None, doc.to_str().unwrap())
+            .await
+            .unwrap();
+
+        let files = store.all_markdown().await.unwrap();
+        assert_eq!(files.len(), 1);
+        assert!(files[0].0.ends_with(&format!("{}.md", &c.id[..8])));
+        let out = write_export(tmp.path(), "t1", &files).unwrap();
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+        assert!(
+            write_export(tmp.path(), "t1", &files).is_err(),
+            "never reuses a folder"
+        );
+        assert!(write_export(Path::new("rel"), "t2", &files).is_err());
+
+        store.delete_conversation(&c.id).await.unwrap();
+        assert_eq!(
+            store.delete_conversation(&c.id).await.unwrap_err().code(),
+            "NOT_FOUND"
+        );
+        assert!(store.all_markdown().await.unwrap().is_empty());
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM chat_exports")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), "mine");
+        assert!(out.join(&files[0].0).exists());
+        assert_eq!(file_stem("a/b: c?"), "a_b_ c_");
     }
 }

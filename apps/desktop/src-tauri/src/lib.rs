@@ -9,6 +9,7 @@ use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executabl
 use orkivo_core::secrets::{OsKeyring, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
 use orkivo_core::storage::{ConnectionProfile, NewWorkspace, SessionRecord, Store, Workspace};
+use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -322,22 +323,10 @@ async fn save_markdown(
 ) -> R<Option<String>> {
     let detail = store.get_conversation(&conversation_id).await?;
     let text = chat::to_markdown(&detail, message_id.as_deref())?;
-    let stem: String = detail
-        .conversation
-        .title
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == ' ' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .take(60)
-        .collect();
+    let stem = chat::file_stem(&detail.conversation.title);
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Save as Markdown")
-        .set_file_name(format!("{}.md", stem.trim()))
+        .set_file_name(format!("{stem}.md"))
         .add_filter("Markdown", &["md"])
         .save_file()
         .await
@@ -356,6 +345,72 @@ async fn save_markdown(
         .record_export(&conversation_id, message_id.as_deref(), &saved)
         .await?;
     Ok(Some(saved))
+}
+
+/// Deletes one conversation. Refused while it has a running reply.
+#[tauri::command]
+async fn delete_conversation(
+    store: State<'_, Store>,
+    turns: State<'_, Turns>,
+    id: String,
+) -> R<()> {
+    let _guard = turns.begin(&id)?; // BUSY while a reply streams; blocks new sends meanwhile
+    Ok(store.delete_conversation(&id).await?)
+}
+
+/// Where Orkivo keeps its database, shown on the Privacy page.
+#[tauri::command]
+fn data_folder<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>) -> R<String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| orkivo_core::Error::Io(e.to_string()))?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Writes every conversation as Markdown into a new folder inside one the user picks in the
+/// native dialog. Returns the new folder, or `None` if the user cancelled.
+#[tauri::command]
+async fn export_all_history(store: State<'_, Store>) -> R<Option<String>> {
+    let files = store.all_markdown().await?;
+    let Some(parent) = rfd::AsyncFileDialog::new()
+        .set_title("Choose where to put the export folder")
+        .pick_folder()
+        .await
+    else {
+        return Ok(None);
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    let parent = parent.path().to_path_buf();
+    let dir = tauri::async_runtime::spawn_blocking(move || {
+        chat::write_export(&parent, &stamp.to_string(), &files)
+    })
+    .await
+    .map_err(|_| orkivo_core::Error::Io("export task failed".into()))??;
+    Ok(Some(dir.to_string_lossy().into_owned()))
+}
+
+/// Deletes Orkivo's records and the saved API key. Never touches documents, exported files or
+/// provider CLI data. Refused while a session or a reply is running.
+#[tauri::command]
+async fn delete_all_data(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    turns: State<'_, Turns>,
+    secrets: State<'_, Secrets>,
+    confirm: String,
+) -> R<()> {
+    if confirm != "DELETE" {
+        return Err(orkivo_core::Error::InvalidInput("type DELETE to confirm".into()).into());
+    }
+    if !sup.active_ids().is_empty() || !turns.is_idle() {
+        return Err(orkivo_core::Error::Busy.into());
+    }
+    store.delete_all().await?;
+    secrets_call(&secrets, |s| s.delete()).await
 }
 
 /// Streams one turn. Resolves with the final assistant message; Stop uses `cancel_turn`.
@@ -400,9 +455,77 @@ async fn list_sessions(store: State<'_, Store>) -> R<Vec<SessionRecord>> {
     Ok(store.list_sessions(100).await?)
 }
 
+async fn workspace_folder(store: &Store, workspace_id: &str) -> Result<String, orkivo_core::Error> {
+    store
+        .get_workspace(workspace_id)
+        .await?
+        .root_path
+        .ok_or_else(|| orkivo_core::Error::InvalidInput("This workspace has no folder.".into()))
+}
+
+#[tauri::command]
+async fn list_workspace_files(
+    store: State<'_, Store>,
+    workspace_id: String,
+    path: String,
+) -> R<DirectoryListing> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    let listing = tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::list_directory(&root, &path)
+    })
+    .await
+    .map_err(|error| orkivo_core::Error::Io(error.to_string()))??;
+    Ok(listing)
+}
+
+#[tauri::command]
+async fn workspace_has_git(store: State<'_, Store>, workspace_id: String) -> R<bool> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    Ok(workspace_inspector::has_git_worktree(&root).await?)
+}
+
+#[tauri::command]
+async fn preview_workspace_attachment(
+    store: State<'_, Store>,
+    workspace_id: String,
+    path: String,
+) -> R<AttachmentPreview> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    let preview = tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::preview_attachment(&root, &path)
+    })
+    .await
+    .map_err(|error| orkivo_core::Error::Io(error.to_string()))??;
+    Ok(preview)
+}
+
+#[tauri::command]
+async fn list_workspace_changes(
+    store: State<'_, Store>,
+    workspace_id: String,
+) -> R<Option<Vec<Change>>> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    Ok(workspace_inspector::list_changes(&root).await?)
+}
+
+#[tauri::command]
+async fn workspace_change_diff(
+    store: State<'_, Store>,
+    workspace_id: String,
+    path: String,
+) -> R<String> {
+    let root = workspace_folder(&store, &workspace_id).await?;
+    Ok(workspace_inspector::change_diff(&root, &path).await?)
+}
+
 fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Builder<Rt> {
     builder.invoke_handler(tauri::generate_handler![
         list_workspaces,
+        list_workspace_files,
+        workspace_has_git,
+        preview_workspace_attachment,
+        list_workspace_changes,
+        workspace_change_diff,
         create_workspace,
         rename_workspace,
         delete_workspace,
@@ -429,6 +552,10 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         preview_attachment,
         reapprove_attachment,
         save_markdown,
+        delete_conversation,
+        data_folder,
+        export_all_history,
+        delete_all_data,
         send_message,
         cancel_turn
     ])
@@ -724,6 +851,32 @@ mod tests {
             invoke(&wv, "send_message", turn(&conv["id"])).unwrap_err()["code"],
             "NO_API_KEY"
         );
+
+        // Deletion: one conversation, then everything with a typed confirmation.
+        let del = |id: &serde_json::Value| {
+            invoke(&wv, "delete_conversation", serde_json::json!({"id": id}))
+        };
+        del(&conv["id"]).unwrap();
+        assert_eq!(del(&conv["id"]).unwrap_err()["code"], "NOT_FOUND");
+        assert!(
+            invoke(&wv, "data_folder", none.clone())
+                .unwrap()
+                .is_string()
+        );
+        invoke(
+            &wv,
+            "set_api_key",
+            serde_json::json!({"key": "sk-ant-test-0000000000000000"}),
+        )
+        .unwrap();
+        let wipe = |c: &str| invoke(&wv, "delete_all_data", serde_json::json!({"confirm": c}));
+        assert_eq!(wipe("yes").unwrap_err()["code"], "INVALID_INPUT");
+        wipe("DELETE").unwrap();
+        assert_eq!(
+            invoke(&wv, "list_workspaces", none.clone()).unwrap(),
+            serde_json::json!([])
+        );
+        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
 
         // No generic execution surface exists.
         assert!(invoke(&wv, "start_demo_session", serde_json::json!({})).is_err());

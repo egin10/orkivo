@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Tabs } from "@base-ui/react/tabs";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Circle, CircleAlert, History, LoaderCircle, Play, Plus, Square, Terminal as TerminalIcon, TriangleAlert } from "lucide-react";
+import { Circle, CircleAlert, Folder, LoaderCircle, Play, Square, Terminal as TerminalIcon, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { WorkspaceDrawers } from "@/WorkspaceDrawers";
+import { HistoryDrawer } from "@/components/ui/history-drawer";
 import {
   api,
   errorMessage,
@@ -27,7 +28,7 @@ const selectClass =
  * live output channel survives navigation; after a webview reload it re-attaches to the
  * newest active session.
  */
-export type LiveSession = { provider: string; workspace: string };
+export type LiveSession = { provider: string; workspace: string; workspaceId: string };
 /** "Start session" from Workspaces: preselect a workspace; `n` makes repeated requests distinct. */
 export type SessionRequest = { workspaceId: string; n: number };
 
@@ -36,8 +37,14 @@ export function SessionTerminal({
   onLive,
   request = null,
   onNavigate,
+  restoreId,
+  onTabStatus,
+  focusRequest,
 }: {
   visible?: boolean;
+  restoreId?: string;
+  focusRequest?: object | null;
+  onTabStatus?: (status: { label: string; busy: boolean; workspaceId?: string }) => void;
   /** Reports the running session (or null) so the app shell can show it on every page. */
   onLive?: (live: LiveSession | null) => void;
   request?: SessionRequest | null;
@@ -51,43 +58,21 @@ export function SessionTerminal({
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [history, setHistory] = useState<SessionRecord[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
-  const [view, setView] = useState<"terminal" | "history">("terminal");
-  const [wasVisible, setWasVisible] = useState(visible);
-  if (visible !== wasVisible) {
-    setWasVisible(visible);
-    if (!visible) setView("terminal");
-  }
-  const [setupOpen, setSetupOpen] = useState(false);
-  const newSessionBtn = useRef<HTMLButtonElement>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  if (!visible && historyOpen) setHistoryOpen(false);
   const startBtn = useRef<HTMLButtonElement>(null);
   const setupRef = useRef<HTMLElement>(null);
   const [profileId, setProfileId] = useState("");
   const [id, setId] = useState<string | null>(null);
-  // Apply a new request during render (React's "adjust state on prop change" pattern). It only
-  // preselects; launching always needs an explicit "Start session" click.
-  const [seenRequest, setSeenRequest] = useState(request);
-  const [requested, setRequested] = useState<string | null>(null);
+  const [seenRequest, setSeenRequest] = useState<SessionRequest | null>(null);
   if (request !== seenRequest) {
     setSeenRequest(request);
-    if (request) {
-      setView("terminal");
-      setSetupOpen(true);
-      setRequested(request.workspaceId);
-      // Never retarget the running session's display; the request waits until it is stopped.
-      if (!id) setWorkspaceId(request.workspaceId);
-    }
-  }
-  // A request made while another session ran is applied once that session ends.
-  const [prevId, setPrevId] = useState(id);
-  if (id !== prevId) {
-    setPrevId(id);
-    if (id && requested === workspaceId) setRequested(null);
-    if (!id && requested) {
-      setWorkspaceId(requested);
-      setRequested(null);
+    if (request && !id) {
+      setWorkspaceId(request.workspaceId);
     }
   }
   const [status, setStatus] = useState("Not started");
+  const [restoring, setRestoring] = useState(!!restoreId);
   const [reconfirm, setReconfirm] = useState<ProviderKind | null>(null);
 
   const load = () => Promise.all([api.listWorkspaces(), api.listConnectionProfiles(), api.listSessions()]);
@@ -125,7 +110,6 @@ export function SessionTerminal({
       else {
         const why = e.signal ? `signal ${e.signal}` : `code ${e.exitCode ?? "unknown"}`;
         setStatus(`Exited (${why})`);
-        setSetupOpen(false);
         setId(null);
         void refresh().catch(() => {});
       }
@@ -159,7 +143,7 @@ export function SessionTerminal({
     load()
       .then(apply)
       .then(async (h) => {
-        const live = h.find((s) => ACTIVE.includes(s.state));
+        const live = h.find((s) => s.id === restoreId && ACTIVE.includes(s.state));
         if (!live) return;
         const c = link();
         const { sent, scrollback } = await api.attachSession(live.id, c.onOutput, c.onEvent);
@@ -175,9 +159,10 @@ export function SessionTerminal({
       .catch((e) => {
         // NOT_FOUND: the DB still says active but the process is gone (it is reconciled on restart).
         if (!isIpcError(e) || e.code !== "NOT_FOUND") setStatus(`Failed: ${errorMessage(e)}`);
-      });
+      })
+      .finally(() => setRestoring(false));
     return () => (ro.disconnect(), t.dispose());
-  }, [apply, link]);
+  }, [apply, link, restoreId]);
 
   useEffect(() => {
     if (!visible) return;
@@ -208,7 +193,6 @@ export function SessionTerminal({
       const rec = await api.startSession(workspaceId, profileId, t.rows, t.cols, c.onOutput, c.onEvent);
       c.l.sid = rec.id;
       setId(rec.id);
-      setSetupOpen(false);
       setStatus("Running");
       t.focus();
     } catch (e) {
@@ -239,10 +223,9 @@ export function SessionTerminal({
   const sel = profiles.find((p) => p.id === profileId);
   const ready = ws && sel;
   const showTerminal = !!id || status === "STARTING";
-  const blockedBy = id && requested && requested !== workspaceId ? workspaces.find((w) => w.id === requested) : undefined;
   useEffect(() => {
     // Keyboard users land on the next action: Start if ready, else the first action in the setup panel.
-    if (!visible || view !== "terminal" || !setupOpen || id) return;
+    if (!request || !visible || id) return;
     const raf = requestAnimationFrame(() => {
       const b = startBtn.current;
       if (b && !b.disabled) b.focus();
@@ -253,151 +236,35 @@ export function SessionTerminal({
         )?.focus();
     });
     return () => cancelAnimationFrame(raf);
-  }, [request, visible, view, setupOpen, id]);
+  }, [request, visible, id]);
+  useEffect(() => {
+    if (visible && focusRequest && id) term.current?.focus();
+  }, [visible, focusRequest, id]);
   const liveProvider = id ? sel?.label : undefined;
   const liveWorkspace = id ? ws?.name : undefined;
   useEffect(() => {
-    onLive?.(liveProvider && liveWorkspace ? { provider: liveProvider, workspace: liveWorkspace } : null);
-  }, [onLive, liveProvider, liveWorkspace]);
+    onLive?.(liveProvider && liveWorkspace ? { provider: liveProvider, workspace: liveWorkspace, workspaceId } : null);
+  }, [onLive, liveProvider, liveWorkspace, workspaceId]);
+  useEffect(() => {
+    onTabStatus?.({ label: liveProvider ?? "New terminal", busy: restoring || !!id || status === "STARTING", workspaceId });
+  }, [onTabStatus, liveProvider, id, status, restoring, workspaceId]);
   return (
-    <div hidden={!visible} className="min-h-0 flex-1">
-      <Tabs.Root value={view} onValueChange={(value) => setView(value === "history" ? "history" : "terminal")} className="flex min-h-full flex-col">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-border">
-          <Tabs.List aria-label="Session views" className="flex gap-1">
-            <Tabs.Tab value="terminal" className="flex items-center gap-2 border-b-2 border-transparent px-3 py-2 font-medium text-muted-foreground hover:bg-muted data-active:border-brand data-active:bg-muted data-active:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              <TerminalIcon aria-hidden className="size-4" /> Terminal
-              {id && <span aria-label="Session running" className="size-2 bg-success" />}
-            </Tabs.Tab>
-            <Tabs.Tab value="history" className="flex items-center gap-2 border-b-2 border-transparent px-3 py-2 font-medium text-muted-foreground hover:bg-muted data-active:border-brand data-active:bg-muted data-active:text-foreground focus-visible:outline-2 focus-visible:outline-ring">
-              <History aria-hidden className="size-4" /> History
-            </Tabs.Tab>
-          </Tabs.List>
-          <Button
-            ref={newSessionBtn}
-            className="mb-1"
-            disabled={!!id}
-            aria-expanded={view === "terminal" && setupOpen && !id}
-            onClick={() => { setView("terminal"); setSetupOpen(true); }}
-          >
-            <Plus aria-hidden /> New session
-          </Button>
-        </div>
-        <Tabs.Panel value="terminal" keepMounted className="flex min-h-0 flex-1 flex-col gap-3 pt-3 data-hidden:hidden">
-          {(id || setupOpen) && (
-            <section ref={setupRef} aria-label="Session setup" className="flex flex-col gap-3 border-2 bg-card p-4">
-              {!id && (
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="font-heading text-sm font-semibold">New session</h2>
-                  <Button variant="ghost" size="sm" disabled={status === "STARTING"} onClick={() => {
-                    setSetupOpen(false);
-                    newSessionBtn.current?.focus();
-                  }}>Cancel</Button>
-                </div>
-              )}
-              <div className="flex flex-wrap items-end gap-3">
-                {id && ws && sel ? (
-                  // While running, show the active choice as full-contrast text, not as dimmed disabled selects.
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-xs font-medium text-muted-foreground">Active session</span>
-                    <span className="text-base font-semibold">{`${sel.label} · ${ws.name}`}</span>
-                  </div>
-                ) : (<>
-                <label className="flex flex-col gap-1 text-sm font-medium">
-                  Workspace folder
-                  <select aria-label="Workspace" className={selectClass} value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
-                    {withFolder.length === 0 && <option value="">No workspace with a folder</option>}
-                    {withFolder.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-                  </select>
-                </label>
-                <label className="flex flex-col gap-1 text-sm font-medium">
-                  Provider (connection profile)
-                  <select aria-label="Provider" className={selectClass} value={profileId} onChange={(e) => setProfileId(e.target.value)}>
-                    {profiles.length === 0 && <option value="">No confirmed provider</option>}
-                    {profiles.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-                  </select>
-                </label>
-                </>)}
-                <div className="ml-auto flex items-center gap-2">
-                  <StateBadge state={badgeFor(status)} />
-                  {id ? (
-                    <Button variant="destructive" onClick={() => stop(id)}>
-                      <Square /> Stop
-                    </Button>
-                  ) : (
-                    <Button ref={startBtn} onClick={start} disabled={!ready || status === "STARTING"}>
-                      <Play /> Start session
-                    </Button>
-                  )}
-                </div>
-              </div>
-              {ready ? (
-                <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
-                  {!id && (
-                    <p aria-label="Selected for start">
-                      Will start <span className="font-medium text-foreground">{sel.label}</span> in{" "}
-                      <span className="font-medium text-foreground">{ws.name}</span>.
-                    </p>
-                  )}
-                  <p className="text-xs break-all" title={ws.rootPath ?? ""}>Folder: {ws.rootPath}</p>
-                  <p className="text-xs break-all" title={sel.executablePath}>Executable: {sel.executablePath}</p>
-                </div>
-              ) : (
-                <ul className="flex flex-col gap-2 text-sm" aria-label="Before you start">
-                  {profiles.length === 0 && (
-                    <li className="flex flex-wrap items-center gap-2">
-                      <TriangleAlert aria-hidden className="size-4 text-warning" />
-                      <span>No provider confirmed yet. Confirm the Claude Code or Codex executable first.</span>
-                      <Button variant="outline" size="sm" onClick={() => onNavigate?.("Overview")}>Confirm executable</Button>
-                    </li>
-                  )}
-                  {withFolder.length === 0 && (
-                    <li className="flex flex-wrap items-center gap-2">
-                      <TriangleAlert aria-hidden className="size-4 text-warning" />
-                      <span>No workspace with a folder. Terminal sessions run in a workspace folder.</span>
-                      <Button variant="outline" size="sm" onClick={() => onNavigate?.("Workspaces")}>Go to Workspaces</Button>
-                    </li>
-                  )}
-                </ul>
-              )}
-              {blockedBy && (
-                <p className="text-sm">
-                  A session is already running. Stop it to start one in <span className="font-medium">{blockedBy.name}</span>.
-                </p>
-              )}
-              <p role="status" className="text-sm text-muted-foreground">{status}</p>
-              {reconfirm && (
-                <Button variant="outline" size="sm" className="self-start" onClick={() => confirmAgain(reconfirm)}>Re-confirm executable</Button>
-              )}
-              {sel?.pathNow && !id && (
-                <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-                  {`${sel.label} on PATH now resolves to ${sel.pathNow} (likely an update). Sessions use the confirmed ${sel.executablePath} until you re-confirm.`}
-                  <Button variant="outline" size="sm" onClick={() => confirmAgain(sel.providerKind)}>Use new version</Button>
-                </p>
-              )}
-            </section>
-          )}
-          {!id && !setupOpen && status !== "Not started" && (
-            <p role="status" className="text-sm text-muted-foreground">{status}</p>
-          )}
-          <div className="relative flex min-h-80 flex-1 border-2 bg-terminal">
-            <div ref={host} inert={!showTerminal} className="min-w-0 flex-1 overflow-hidden p-2" aria-label="Terminal output" />
-            {!showTerminal && (
-              <div className="absolute inset-0 grid place-content-center gap-2 bg-card p-4 text-center">
-                <TerminalIcon aria-hidden className="mx-auto size-6 text-brand" />
-                <p className="font-heading font-semibold">No active terminal</p>
-                <p className="text-sm text-muted-foreground">
-                  {setupOpen ? "Choose a workspace and provider above." : "Select New session to open a terminal."}
-                </p>
-              </div>
-            )}
+    <div hidden={!visible} className="h-full min-h-0">
+      <div className="flex min-h-full flex-col">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-b-2 border-border pb-2">
+          <div className="mr-auto flex min-w-0 items-center gap-2 font-mono text-xs text-muted-foreground">
+            <Folder aria-hidden className="size-4 shrink-0 text-brand" />
+            <span className="truncate">{ws?.name ?? "Terminal workspace"}</span>
           </div>
-        </Tabs.Panel>
-        <Tabs.Panel value="history" className="mt-3 overflow-x-auto border-2 bg-card p-4" aria-label="Session history">
-          <h2 className="mb-2 text-sm font-semibold">Recent sessions</h2>
+          {visible && <WorkspaceDrawers key={ws?.id ?? ""} workspace={ws} />}
+          <HistoryDrawer title="Session history" open={historyOpen} onOpenChange={(open) => {
+            setHistoryOpen(open);
+            if (open) void refresh().catch((error) => setStatus(errorMessage(error)));
+          }}>
           {history.length === 0 ? (
             <p className="text-sm text-muted-foreground">No sessions yet.</p>
           ) : (
-            <table className="w-full text-left text-sm">
+            <table className="w-full min-w-max text-left text-sm [&_td]:pr-3 [&_th]:pr-3">
               <thead className="text-muted-foreground">
                 <tr><th className="py-1 font-medium">Started</th><th className="font-medium">Workspace</th><th className="font-medium">Provider</th><th className="font-medium">State</th><th className="font-medium">Exit</th><th /></tr>
               </thead>
@@ -415,8 +282,98 @@ export function SessionTerminal({
               </tbody>
             </table>
           )}
-        </Tabs.Panel>
-      </Tabs.Root>
+          </HistoryDrawer>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
+          <section ref={setupRef} aria-label="Session setup" className="flex flex-col gap-2 border-2 bg-card px-3 py-2">
+            <div className="flex flex-wrap items-end gap-3">
+              {id && ws && sel ? (
+                // While running, show the active choice as full-contrast text, not as dimmed disabled selects.
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate font-heading text-sm font-semibold">{sel.label}</span>
+                  <span className="max-w-52 truncate font-mono text-xs text-muted-foreground" title={ws.rootPath ?? ""}>{ws.rootPath}</span>
+                </div>
+              ) : (<>
+              <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm font-medium">
+                Workspace folder
+                <select aria-label="Workspace" className={selectClass} value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
+                  {withFolder.length === 0 && <option value="">No workspace with a folder</option>}
+                  {withFolder.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </label>
+              <label className="flex min-w-0 max-w-full flex-col gap-1 text-sm font-medium">
+                Provider (connection profile)
+                <select aria-label="Provider" className={selectClass} value={profileId} onChange={(e) => setProfileId(e.target.value)}>
+                  {profiles.length === 0 && <option value="">No confirmed provider</option>}
+                  {profiles.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                </select>
+              </label>
+              </>)}
+              <div className="ml-auto flex items-center gap-2">
+                <StateBadge state={badgeFor(status)} />
+                {id ? (
+                  <Button variant="destructive" onClick={() => stop(id)}>
+                    <Square /> Stop
+                  </Button>
+                ) : (
+                  <Button ref={startBtn} onClick={start} disabled={restoring || !ready || status === "STARTING"}>
+                    <Play /> Start session
+                  </Button>
+                )}
+              </div>
+            </div>
+            {!id && (ready ? (
+              <div className="flex flex-col gap-0.5 text-sm text-muted-foreground">
+                <p aria-label="Selected for start">
+                  Will start <span className="font-medium text-foreground">{sel.label}</span> in{" "}
+                  <span className="font-medium text-foreground">{ws.name}</span>.
+                </p>
+                <p className="text-xs break-all" title={ws.rootPath ?? ""}>Folder: {ws.rootPath}</p>
+                <p className="text-xs break-all" title={sel.executablePath}>Executable: {sel.executablePath}</p>
+              </div>
+            ) : (
+              <ul className="flex flex-col gap-2 text-sm" aria-label="Before you start">
+                {profiles.length === 0 && (
+                  <li className="flex flex-wrap items-center gap-2">
+                    <TriangleAlert aria-hidden className="size-4 text-warning" />
+                    <span>No provider confirmed yet. Confirm the Claude Code or Codex executable first.</span>
+                    <Button variant="outline" size="sm" onClick={() => onNavigate?.("Overview")}>Confirm executable</Button>
+                  </li>
+                )}
+                {withFolder.length === 0 && (
+                  <li className="flex flex-wrap items-center gap-2">
+                    <TriangleAlert aria-hidden className="size-4 text-warning" />
+                    <span>No workspace with a folder. Terminal sessions run in a workspace folder.</span>
+                    <Button variant="outline" size="sm" onClick={() => onNavigate?.("Workspaces")}>Go to Workspaces</Button>
+                  </li>
+                )}
+              </ul>
+            ))}
+            <p role="status" className="text-xs text-muted-foreground">{status}</p>
+            {reconfirm && (
+              <Button variant="outline" size="sm" className="self-start" onClick={() => confirmAgain(reconfirm)}>Re-confirm executable</Button>
+            )}
+            {sel?.pathNow && !id && (
+              <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+                {`${sel.label} on PATH now resolves to ${sel.pathNow} (likely an update). Sessions use the confirmed ${sel.executablePath} until you re-confirm.`}
+                <Button variant="outline" size="sm" onClick={() => confirmAgain(sel.providerKind)}>Use new version</Button>
+              </p>
+            )}
+          </section>
+          <div className="relative flex min-h-36 flex-1 border-2 bg-terminal shadow-[3px_3px_0_var(--border)]">
+            <div ref={host} inert={!showTerminal} className="min-w-0 flex-1 overflow-hidden p-2" aria-label="Terminal output" />
+            {!showTerminal && (
+              <div className="absolute inset-0 grid place-content-center gap-2 bg-card p-4 text-center">
+                <TerminalIcon aria-hidden className="mx-auto size-6 text-brand" />
+                <p className="font-heading font-semibold">No active terminal</p>
+                <p className="text-sm text-muted-foreground">
+                  Choose a workspace and provider, then select Start session.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

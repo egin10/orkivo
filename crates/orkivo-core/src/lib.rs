@@ -8,6 +8,7 @@ pub mod pty;
 pub mod secrets;
 pub mod session;
 pub mod storage;
+pub mod workspace_inspector;
 
 use std::fmt;
 
