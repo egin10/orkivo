@@ -1,28 +1,134 @@
-# Orkivo
+<p align="center"><img src="apps/desktop/src-tauri/icons/128x128.png" width="72" alt="Orkivo icon"></p>
+<h1 align="center">Orkivo</h1>
 
-Orkivo is a local-first desktop workspace for developers working with CLI agents such as Claude Code and Codex: real terminals on your machine or SSH hosts, agents started with the account and model you choose, and a live view of what each agent is doing. Licensed under [MIT](LICENSE).
+<p align="center"><b>A local-first desktop workspace for developers working with CLI agents.</b><br>
+Real terminals on your machine or SSH hosts, Claude Code and Codex started with the account and model you choose, and a live view of what every agent is doing.<br>
+Linux, macOS and Windows. No cloud account, no credential collection.</p>
 
-**Documentation: https://egin10.github.io/orkivo/**
+<p align="center"><b><a href="https://egin10.github.io/orkivo/">Documentation</a></b> · <b><a href="https://github.com/egin10/orkivo/releases">Download</a></b> · <b><a href="#quick-start">Quick start</a></b></p>
 
-- [Install](docs/install.md): Linux x64 Beta installers; macOS and Windows from source
-- [User guide](docs/guide.md): Overview, Workspaces, Spaces, Search, Agents and Settings
-- [Development](docs/development.md): layout, prerequisites, build and test commands
-- [Architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md) and [decision records](docs/adr/README.md)
+<p align="center">
+<a href="https://github.com/egin10/orkivo/actions/workflows/ci.yml"><img src="https://github.com/egin10/orkivo/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+<img src="https://img.shields.io/github/v/release/egin10/orkivo?label=release" alt="Latest release">
+<img src="https://img.shields.io/badge/Linux%20%C2%B7%20macOS%20%C2%B7%20Windows-Tauri%202-b9a0e8" alt="Linux, macOS and Windows with Tauri 2">
+</p>
 
-## Quick start (from source)
+Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agent CLIs** in real terminals, keeps **several provider accounts** side by side, and shows **usage limits**, **Git changes** and **agent activity** in one window. Everything stays on your computer.
+
+## What you can do
+
+| Use it for | What Orkivo gives you |
+|---|---|
+| **Terminals** | Tabs per space (this computer or an SSH host), nested splits, drag-to-resize panes and right-click actions. Shells re-attach after a reload. |
+| **Agents** | Start Claude Code or Codex beside your shell. The sidebar groups agents by Working, Asking and Idle and notifies you when a turn finishes. |
+| **Accounts** | Several Claude Code and Codex accounts, each signed in through the provider's own CLI. Models are listed by the provider. |
+| **Code review** | Files and Changes drawers with search and a VS Code style file and diff viewer that follow the selected pane's folder. |
+| **Usage** | Per-account limits on the Overview as progress bars with reset times. |
+| **Extensions** | Installed Plugins and Skills grouped by provider and account. |
+
+## Quick start
+
+Orkivo needs Rust (via rustup), Node 26 with npm, and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS. Install Claude Code or Codex if you want to run agents.
+
+### 1. Get Orkivo
+
+**Linux x64:** download the `.AppImage` or `.deb` from [Releases](https://github.com/egin10/orkivo/releases).
 
 ```sh
-cd apps/desktop
+chmod +x Orkivo_*.AppImage && ./Orkivo_*.AppImage
+# or
+sudo apt install ./Orkivo_*_amd64.deb
+```
+
+**From source (any OS):**
+
+```sh
+git clone https://github.com/egin10/orkivo.git
+cd orkivo/apps/desktop
 npm ci
 npm run tauri dev
 ```
 
-Prerequisites: Rust via rustup (the pinned toolchain installs automatically), Node 26 with npm, and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS.
+> **Unsigned builds:** macOS and Windows installers are not code-signed yet. macOS: right-click the app and choose **Open**. Windows: **More info → Run anyway** in SmartScreen.
 
-## Privacy
+<details>
+<summary><b>Other installation methods</b></summary>
 
-Orkivo works locally. Provider sign-in happens in each provider's own CLI; Orkivo stores no provider credentials, and SSH hosts are saved as name, destination and port only. The optional Anthropic API key is kept in the system password store. App data lives in the OS app-data folder for `dev.orkivo.desktop` (Linux: `~/.local/share/dev.orkivo.desktop/`).
+- **Build installers yourself:**
 
-## Contributing and security
+  ```sh
+  cd apps/desktop && npm run tauri build
+  # output: target/release/bundle/
+  ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md). Provider CLIs and third-party extensions have their own licenses and terms; notices for bundled dependencies are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+- **Uninstall and data:** see the [install guide](docs/install.md).
+
+</details>
+
+### 2. Add a workspace
+
+Open **Workspaces**, add a folder, then use the terminal button to open a shell there.
+
+### 3. Start an agent
+
+In **Spaces**, use **Start agent**, pick the provider, account and model, and work beside your shell. Add SSH hosts with **Add host** under Spaces.
+
+[Read the user guide →](docs/guide.md)
+
+## Platform support
+
+| | Linux x64 | macOS ARM64 | Windows x64 |
+|---|---|---|---|
+| Terminals, agents, SSH spaces | ✓ | Build from source | Build from source |
+| Installers from Releases | ✓ `.AppImage` `.deb` | `.dmg` (unsigned) | `.msi` `.exe` (unsigned) |
+| In-app update | ✓ AppImage | Open releases | Open releases |
+| Branch, Files and Changes follow `cd` | ✓ | Start folder only | Start folder only |
+| Codex usage refresh | ✓ | | |
+| Native UAT | ✓ | Pending | Pending |
+
+## Documentation
+
+| Guide | Contents |
+|---|---|
+| [Install](docs/install.md) | Installers, unsigned build warnings, updates, uninstall and data locations |
+| [User guide](docs/guide.md) | Overview, Workspaces, Spaces, Search, Agents, Settings and account usage |
+| [Development](docs/development.md) | Repository layout, prerequisites, checks and the release process |
+| [Architecture](docs/ARCHITECTURE.md) | Core, IPC, session supervisor, storage and security boundaries |
+| [Roadmap](docs/ROADMAP.md) | Delivery sequence and acceptance gates |
+| [Decision records](docs/adr/README.md) | ADRs for stack, providers, sessions, updates and SSH spaces |
+
+## Security & privacy
+
+- Provider sign-in happens in each provider's own CLI. Orkivo stores no provider credentials.
+- SSH hosts are saved as name, destination and port only. Your `ssh` handles keys, passwords and host verification.
+- The optional Anthropic API key lives in the system password store.
+- No telemetry. The update check reads public release metadata only.
+- Selecting a workspace folder is not a sandbox: shells and agents run with your user's permissions.
+
+Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cd apps/desktop && npm run typecheck && npm run lint && npm test && npm run build
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Notices for bundled dependencies are in [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+
+## Star History
+
+<a href="https://www.star-history.com/#egin10/orkivo&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=egin10/orkivo&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=egin10/orkivo&type=Date" />
+   <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=egin10/orkivo&type=Date" />
+ </picture>
+</a>
+
+## License
+
+[MIT](LICENSE)
