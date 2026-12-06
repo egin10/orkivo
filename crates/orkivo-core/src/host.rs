@@ -1210,6 +1210,7 @@ mod tests {
             .id
     }
 
+    #[cfg(unix)] // used only by the tests that start a real session
     async fn next_event(ws: &mut ClientWs) -> RemoteEvent {
         loop {
             let m = tokio::time::timeout(Duration::from_secs(5), ws.next())
