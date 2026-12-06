@@ -1,9 +1,9 @@
 # Orkivo — Phase 04 Report: Document Workspace and Simple Mode · Universal Alpha
 
-Date: 2026-12-06 · Base: `18f33b1` · Candidate: uncommitted working tree · Environment: CachyOS Linux 7.3.6 x86_64, KDE (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
+Date: 2026-12-06 · Base: `18f33b1` · Commit: `6fc79b6` · Environment: CachyOS Linux 7.3.6 x86_64, KDE (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
 Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan and decisions: docs/PHASE_04_PLAN.md (all recommendations approved).
 
-**Status: OPEN.** The build passes and native UAT passed against a fake API. The gate also needs a real API key and a researcher pilot (plan decisions 5 and 6), and neither is available yet.
+**Status: CLOSED (human decision, 2026-12-06)**, with the real-API UAT and the researcher pilot waived. The build passes, native UAT passed against a fake API, and CI run 47605413512 passed on all three platforms.
 
 ## 1. Summary
 - **P4-01 Simple / Advanced mode.**
@@ -56,7 +56,7 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | `npm run build` | PASS (existing warning: JS chunk > 500 kB) |
 | `git diff --check` | PASS |
 | `cargo audit` | PASS (0 vulnerabilities, 4 allowed warnings) |
-| CI (GitHub Actions) | NOT RUN (needs approval) |
+| CI (GitHub Actions) run 47605413512 on `6fc79b6`, `platforms: all` | PASS (ubuntu-24.04, macos-15, windows-2025) |
 
 New tests cover:
 - the key check (endpoint, header, 401 without the key in the error);
@@ -84,8 +84,8 @@ No provider was called.
 | Selecting the file again through the native picker | NOT RUN (picker not drivable); covered by Rust and UI tests |
 | Remove the key from Settings; the key string is not in the data folder, app logs or the fake server log | PASS |
 | Database after UAT: `integrity_check` ok, no foreign-key violations; profiles stored per conversation | PASS |
-| Real Anthropic API, and a real key from the Console | NOT RUN: no key (decision 5) |
-| Researcher pilot (a moderated session) | NOT RUN: no participant yet (decision 6) |
+| Real Anthropic API, and a real key from the Console | NOT RUN: **waived** by the human (no key) |
+| Researcher pilot (a moderated session) | NOT RUN: **waived** by the human |
 | macOS / Windows | NOT RUN |
 
 Notes:
@@ -116,8 +116,9 @@ No critical or high findings.
 | Validate repeat use | PASS (3 tasks, scripted); real repeat use with a pilot NOT RUN |
 | Validate API key onboarding | PASS against the fake API; **real key NOT RUN** |
 
-**Next (needs approval):**
-1. One commit (without an AI trailer), one push, and `workflow_dispatch` with `platforms: all`.
-2. To close the gate: a real API key for one check of the key step and one real turn, and a moderated session with one researcher. Alternatively, a waiver like the one in Phase 03.
+**Decision (human, 2026-12-06):** the real-API UAT and the researcher pilot are waived, and Phase 04 is closed. Before Universal Alpha is offered to pilots:
+- check the key step and one real turn with a real key;
+- run one moderated session with a researcher;
+- save through the native dialog once on a desktop where it can be used.
 
-Phase 05 needs separate approval.
+**Next:** Phase 05 needs separate approval.
