@@ -51,6 +51,20 @@ pub struct HostDevice {
     pub created_at: String,
 }
 
+/// One Host audit row (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEntry {
+    pub id: i64,
+    pub at: String,
+    pub event: String,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub address: Option<String>,
+}
+
+const AUDIT_KEEP: i64 = 10_000;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SessionState {
@@ -227,6 +241,9 @@ impl Store {
         sqlx::query("DELETE FROM host_devices")
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM host_audit")
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -274,6 +291,41 @@ impl Store {
             return Err(Error::NotFound);
         }
         Ok(())
+    }
+
+    /// Appends a row and keeps only the newest `AUDIT_KEEP`.
+    pub async fn audit(
+        &self,
+        event: &str,
+        device: Option<(&str, &str)>,
+        address: Option<&str>,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO host_audit (event, device_id, device_name, address) VALUES (?, ?, ?, ?)",
+        )
+        .bind(event)
+        .bind(device.map(|d| d.0))
+        .bind(device.map(|d| d.1))
+        .bind(address)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("DELETE FROM host_audit WHERE id <= (SELECT MAX(id) FROM host_audit) - ?")
+            .bind(AUDIT_KEEP)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub async fn list_audit(&self, limit: u32) -> Result<Vec<AuditEntry>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM host_audit ORDER BY id DESC LIMIT ?")
+                .bind(limit.min(1000))
+                .fetch_all(&self.pool)
+                .await?,
+        )
     }
 
     pub async fn list_profiles(&self) -> Result<Vec<ConnectionProfile>> {
@@ -542,6 +594,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn audit_keeps_the_newest_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store(&tmp).await;
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+             INSERT INTO host_audit (event) SELECT 'old' FROM n",
+        )
+        .bind(AUDIT_KEEP + 5)
+        .execute(&store.pool)
+        .await
+        .unwrap();
+        store
+            .audit("revoked", Some(("d", "Laptop")), None)
+            .await
+            .unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM host_audit")
+            .fetch_one(&store.pool)
+            .await
+            .unwrap();
+        assert_eq!(n, AUDIT_KEEP);
+        assert_eq!(store.list_audit(1).await.unwrap()[0].event, "revoked");
+    }
+
+    #[tokio::test]
     async fn delete_all_waits_for_sessions_and_keeps_files() {
         let tmp = tempfile::tempdir().unwrap();
         let store = store(&tmp).await;
@@ -555,6 +631,7 @@ mod tests {
             .unwrap();
         store.insert_session("s1", &w.id, &p.id).await.unwrap();
         store.insert_device("Laptop", "h", false).await.unwrap();
+        store.audit("host_started", None, None).await.unwrap();
         assert_eq!(store.delete_all().await.unwrap_err().code(), "CONFLICT");
         store
             .set_session_state("s1", SessionState::Exited, Some(0))
@@ -564,6 +641,7 @@ mod tests {
         assert!(store.list_workspaces().await.unwrap().is_empty());
         assert!(store.list_profiles().await.unwrap().is_empty());
         assert!(store.list_devices().await.unwrap().is_empty());
+        assert!(store.list_audit(10).await.unwrap().is_empty());
         assert!(store.list_sessions(10).await.unwrap().is_empty());
         assert!(
             tmp.path().join("t.db").exists(),

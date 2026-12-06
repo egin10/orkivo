@@ -210,6 +210,14 @@ export type WorkspaceChange = { path: string; status: string };
 
 export type HostDevice = { id: string; name: string; canStop: boolean; createdAt: string };
 export type HostStatus = { address: string | null; fingerprint: string | null; devices: HostDevice[] };
+export type AuditEntry = {
+  id: number;
+  at: string;
+  event: string;
+  deviceId: string | null;
+  deviceName: string | null;
+  address: string | null;
+};
 export type PairingCode = { code: string; expiresInSecs: number };
 
 export const api = {
@@ -284,6 +292,8 @@ export const api = {
   hostStop: () => invoke<void>("host_stop"),
   hostPairingCode: (canStop: boolean) => invoke<PairingCode>("host_pairing_code", { canStop }),
   hostRevoke: (id: string) => invoke<void>("host_revoke", { id }),
+  /** Newest first. */
+  hostAudit: () => invoke<AuditEntry[]>("host_audit"),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
   createConversation: (workspaceId: string, profile: string | null) =>
     invoke<Conversation>("create_conversation", { workspaceId, profile }),

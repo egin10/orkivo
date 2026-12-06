@@ -10,7 +10,7 @@ use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executabl
 use orkivo_core::secrets::{HOST_IDENTITY, OsKeyring, OsSecret, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
 use orkivo_core::storage::{
-    ConnectionProfile, HostDevice, NewWorkspace, SessionRecord, Store, Workspace,
+    AuditEntry, ConnectionProfile, HostDevice, NewWorkspace, SessionRecord, Store, Workspace,
 };
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
 use serde::Serialize;
@@ -471,17 +471,30 @@ async fn host_start(
         }
     })
     .await?;
-    *guard = Some(Host::start(addr, id, store.inner().clone()).await?);
+    let h = Host::start(addr, id, store.inner().clone()).await?;
+    store
+        .audit("host_started", None, Some(&h.local_addr().to_string()))
+        .await?;
+    *guard = Some(h);
     drop(guard);
     host_status(store, slot).await
 }
 
 #[tauri::command]
-async fn host_stop(slot: State<'_, HostSlot>) -> R<()> {
+async fn host_stop(store: State<'_, Store>, slot: State<'_, HostSlot>) -> R<()> {
     if let Some(h) = slot.lock().await.take() {
         h.stop();
+        store
+            .audit("host_stopped", None, Some(&h.local_addr().to_string()))
+            .await?;
     }
     Ok(())
+}
+
+/// Newest first; never contains session output, keys or codes.
+#[tauri::command]
+async fn host_audit(store: State<'_, Store>) -> R<Vec<AuditEntry>> {
+    Ok(store.list_audit(200).await?)
 }
 
 #[tauri::command]
@@ -648,6 +661,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         host_stop,
         host_pairing_code,
         host_revoke,
+        host_audit,
         send_message,
         cancel_turn
     ])
@@ -882,6 +896,10 @@ mod tests {
         assert_eq!(err["code"], "NOT_RUNNING");
         let err = invoke(&wv, "host_revoke", serde_json::json!({"id": "nope"})).unwrap_err();
         assert_eq!(err["code"], "NOT_FOUND");
+        assert_eq!(
+            invoke(&wv, "host_audit", none.clone()).unwrap(),
+            serde_json::json!([])
+        );
 
         assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
         let err = invoke(&wv, "set_api_key", serde_json::json!({"key": "has space"})).unwrap_err();

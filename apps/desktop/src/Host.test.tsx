@@ -16,6 +16,8 @@ beforeEach(() => {
     if (cmd === "host_stop") running = false;
     if (cmd === "host_status" || cmd === "host_start")
       return { address: running ? "100.64.0.1:47300" : null, fingerprint: running ? "ab12" : null, devices };
+    if (cmd === "host_audit")
+      return [{ id: 2, at: "2026-12-06T10:00:00.000Z", event: "revoked", deviceId: "d0", deviceName: "Old phone", address: null }];
     if (cmd === "host_pairing_code") return { code: "K7Q2M9XP", expiresInSecs: 300 };
     return null;
   });
@@ -40,4 +42,10 @@ test("revokes a paired device", async () => {
   render(<HostCard />);
   await userEvent.click(await screen.findByRole("button", { name: "Revoke Laptop" }));
   expect(calls.find((c) => c.cmd === "host_revoke")!.args).toEqual({ id: "d1" });
+});
+
+test("shows the activity log in plain words", async () => {
+  render(<HostCard />);
+  expect(await screen.findByText(/Device revoked/)).toBeTruthy();
+  expect(screen.getByText(/Old phone/)).toBeTruthy();
 });

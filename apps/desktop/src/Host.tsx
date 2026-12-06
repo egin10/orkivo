@@ -3,7 +3,19 @@ import { MonitorSmartphone } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { api, friendlyError, type HostStatus, type PairingCode } from "@/ipc";
+import { api, friendlyError, type AuditEntry, type HostStatus, type PairingCode } from "@/ipc";
+
+const EVENTS: Record<string, string> = {
+  host_started: "Host turned on",
+  host_stopped: "Host turned off",
+  code_created: "Pairing code created",
+  paired: "Device paired",
+  pair_failed: "Pairing refused",
+  auth_failed: "Connection refused (not paired)",
+  connected: "Device connected",
+  disconnected: "Device disconnected",
+  revoked: "Device revoked",
+};
 
 /** Remote access (ADR 0009): off at every start; paired devices and revocation. */
 export function HostCard() {
@@ -12,7 +24,12 @@ export function HostCard() {
   const [canStop, setCanStop] = useState(false);
   const [code, setCode] = useState<PairingCode | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const refresh = () => api.hostStatus().then(setStatus, (e) => setError(friendlyError(e)));
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const refresh = () =>
+    Promise.all([api.hostStatus(), api.hostAudit()]).then(
+      ([s, a]) => (setStatus(s), setAudit(a)),
+      (e) => setError(friendlyError(e)),
+    );
   useEffect(() => void refresh(), []);
 
   const run = (p: Promise<unknown>) => {
@@ -81,6 +98,19 @@ export function HostCard() {
             ))}
           </ul>
         </div>
+        <details>
+          <summary className="cursor-pointer font-medium">Activity ({audit.length})</summary>
+          <ul className="mt-1 flex max-h-48 flex-col gap-0.5 overflow-y-auto text-xs">
+            {audit.map((a) => (
+              <li key={a.id}>
+                <span className="font-mono text-muted-foreground">{a.at.replace("T", " ").slice(0, 19)}</span>{" "}
+                {EVENTS[a.event] ?? a.event}
+                {a.deviceName && <> · {a.deviceName}</>}
+                {a.address && <> · {a.address}</>}
+              </li>
+            ))}
+          </ul>
+        </details>
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </CardContent>
     </Card>

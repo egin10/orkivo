@@ -276,6 +276,8 @@ impl Host {
                 }
             }
         }
+        let store = self.shared.store.clone();
+        tokio::spawn(async move { store.audit("code_created", None, None).await });
         *self.shared.pairing.lock().unwrap() = Some(Pairing {
             code: code.clone(),
             can_stop,
@@ -312,7 +314,15 @@ impl Host {
 
 /// Revoking works while the Host is off too; it then only removes the record.
 pub async fn revoke_device(store: &Store, device_id: &str) -> Result<()> {
-    store.delete_device(device_id).await
+    let name = store
+        .list_devices()
+        .await?
+        .into_iter()
+        .find(|d| d.id == device_id)
+        .ok_or(Error::NotFound)?
+        .name;
+    store.delete_device(device_id).await?;
+    store.audit("revoked", Some((device_id, &name)), None).await
 }
 
 impl Drop for Host {
@@ -342,7 +352,7 @@ async fn accept_loop(
         };
         let (tls, shared, stop) = (tls.clone(), shared.clone(), stop.clone());
         tokio::spawn(async move {
-            serve(tcp, tls, shared, stop).await;
+            serve(tcp, peer, tls, shared, stop).await;
             drop(slot);
         });
     }
@@ -360,7 +370,22 @@ fn valid_name(name: &str) -> Option<String> {
         .then(|| n.to_owned())
 }
 
-async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: CancellationToken) {
+async fn serve(
+    tcp: TcpStream,
+    peer: SocketAddr,
+    tls: TlsAcceptor,
+    shared: Arc<Shared>,
+    stop: CancellationToken,
+) {
+    let from = peer.ip().to_string();
+    let audit = |event: &'static str, device: Option<(&str, &str)>| {
+        let (store, from) = (shared.store.clone(), from.clone());
+        let device = device.map(|(i, n)| (i.to_owned(), n.to_owned()));
+        async move {
+            let d = device.as_ref().map(|(i, n)| (i.as_str(), n.as_str()));
+            let _ = store.audit(event, d, Some(&from)).await;
+        }
+    };
     let handshake = async {
         let stream = tls.accept(tcp).await.ok()?;
         // Browsers always send Origin; the Orkivo client never does (ADR 0009).
@@ -398,6 +423,7 @@ async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: Canc
     match first {
         Some(ClientMsg::Pair { code, name }) => {
             let (Some(name), Some(can_stop)) = (valid_name(&name), shared.redeem(&code)) else {
+                audit("pair_failed", None).await;
                 let _ = ws.close(Some(refuse)).await;
                 return;
             };
@@ -411,6 +437,7 @@ async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: Canc
             else {
                 return;
             };
+            audit("paired", Some((&device.id, &device.name))).await;
             // The key is sent once; only its hash stays here.
             let _ = ws
                 .send(reply(HostMsg::Paired {
@@ -424,6 +451,7 @@ async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: Canc
             let device = match shared.store.device_by_key_hash(&key_hash(&key)).await {
                 Ok(Some(d)) => d,
                 _ => {
+                    audit("auth_failed", None).await;
                     let _ = ws.close(Some(refuse)).await;
                     return;
                 }
@@ -441,6 +469,7 @@ async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: Canc
             {
                 old.cancel();
             }
+            audit("connected", Some((&device.id, &device.name))).await;
             if ws.send(reply(HostMsg::Ready)).await.is_ok() {
                 // shortcut: no requests are defined yet (P7-04 adds monitoring); anything but a
                 // ping ends the connection.
@@ -455,12 +484,16 @@ async fn serve(tcp: TcpStream, tls: TlsAcceptor, shared: Arc<Shared>, stop: Canc
                 }
             }
             let _ = ws.close(Some(refuse_or_normal(token.is_cancelled()))).await;
-            let mut conns = shared.conns.lock().unwrap();
-            if conns.get(&device.id).is_some_and(|(c, _)| *c == conn) {
-                conns.remove(&device.id);
+            {
+                let mut conns = shared.conns.lock().unwrap();
+                if conns.get(&device.id).is_some_and(|(c, _)| *c == conn) {
+                    conns.remove(&device.id);
+                }
             }
+            audit("disconnected", Some((&device.id, &device.name))).await;
         }
         None => {
+            audit("auth_failed", None).await;
             let _ = ws.close(Some(refuse)).await;
         }
     }
@@ -749,6 +782,49 @@ mod tests {
         assert!(is_policy_close(&send_first(&h, &auth(&key)).await.1));
         assert!(store.list_devices().await.unwrap().is_empty());
         assert_eq!(h.revoke(&id).await.unwrap_err().code(), "NOT_FOUND");
+    }
+
+    #[tokio::test]
+    async fn every_host_event_is_audited_without_secrets() {
+        let (h, store, _t) = host().await;
+        send_first(&h, &auth("not-a-key")).await;
+        let c = h.pairing_code(false).unwrap();
+        assert!(
+            pair(h.local_addr(), &h.fingerprint, "WRONG", "X")
+                .await
+                .is_err()
+        );
+        let (id, key) = pair(h.local_addr(), &h.fingerprint, &c.code, "Laptop")
+            .await
+            .unwrap();
+        let (ws, _) = send_first(&h, &auth(&key)).await;
+        drop(ws);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        h.revoke(&id).await.unwrap();
+        let log = store.list_audit(100).await.unwrap();
+        let mut events: Vec<&str> = log.iter().rev().map(|e| e.event.as_str()).collect();
+        // `code_created` is written from a spawned task, so its position may vary.
+        events.retain(|e| *e != "code_created");
+        assert_eq!(
+            events,
+            [
+                "auth_failed",
+                "pair_failed",
+                "paired",
+                "connected",
+                "disconnected",
+                "revoked"
+            ]
+        );
+        assert!(log.iter().any(|e| e.event == "code_created"));
+        let paired = log.iter().find(|e| e.event == "paired").unwrap();
+        assert_eq!(paired.device_name.as_deref(), Some("Laptop"));
+        assert_eq!(paired.address.as_deref(), Some("127.0.0.1"));
+        let dump = format!("{log:?}");
+        assert!(
+            !dump.contains(&key) && !dump.contains(&c.code),
+            "secret in the audit log"
+        );
     }
 
     #[tokio::test]
