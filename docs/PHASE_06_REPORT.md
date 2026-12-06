@@ -11,11 +11,11 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | P6-01 Delete a conversation | **Done.** A Delete button in History, with a confirmation that says documents and saved files stay. Refused while a reply is streaming (`BUSY`) |
 | P6-02 Privacy page | **Done.** Settings shows what is stored (with the data folder path), what is sent to Anthropic and what Anthropic keeps, plus two actions: **Export all history** (one Markdown file per conversation, written to a new folder inside the one the user picks, so nothing is overwritten) and **Delete all Orkivo data** (all records and the saved key, after typing DELETE; refused while a session or reply runs; the app then returns to first-run) |
 | P6-03 Accessibility pass | **Partly done.** Static audit: icon-only buttons have labels, there is a visible focus ring, fields have labels, dialogs come from Base UI (focus trap, Escape, focus returned). Keyboard-only native run: NOT RUN (no input tool on Wayland here). Contrast was not measured |
-| P6-04 F1 fix | **Done (Linux).** On exit or Stop, every process in the agent's session is killed, not just its process group. A new test puts a child in its own group: it is orphaned without the fix and gone with it. On macOS the same step uses `pgrep -s`, untested (`shortcut:` comment). Windows stays deferred |
+| P6-04 F1 fix | **Done (Linux).** On exit or Stop, every process in the agent's session is killed, not just its process group. A new test puts a child in its own group: it is orphaned without the fix and gone with it. On macOS the step lists pids with `ps` and checks each one's session with `getsid` (the first try, `pgrep -s`, failed in CI); the test PASSES on macOS CI, native macOS UAT still BLOCKED. Windows stays deferred |
 | P6-05 Soak | **Partly done.** Release build idle for 65 min (planned 2 h; stopped early on request to continue): no crash, no error in the log, no memory growth. See §5 |
 | P6-06 Linux installers | **Done.** `.deb` (6.1 MiB) and AppImage (111 MiB) build. The AppImage runs from a fresh data folder and stops cleanly. The `.deb` contents and metadata were checked but **not installed** (Arch host, no dpkg). README has install and uninstall steps, including what data stays. CI job `bundle-linux` builds both on manual runs and uploads them as an artifact |
 | P6-07 macOS ARM64 | **BLOCKED** (no Mac, no Apple Developer account) |
-| P6-08 Release QA | Local gates PASS; native UAT PASS (§4); CI NOT RUN (needs approval) |
+| P6-08 Release QA | Local gates PASS; native UAT PASS (§4); CI PASS on all three platforms (§3) |
 
 ## 2. Files
 - **Core:**
@@ -43,7 +43,7 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | `git diff --check` | PASS |
 | `cargo audit` | PASS (0 vulnerabilities, the same 4 allowed warnings) |
 | `npm run tauri build -- --bundles deb,appimage` | PASS |
-| CI | NOT RUN (waiting for approval) |
+| CI run 47643177346 on `35b7269`, `platforms: all` | PASS (ubuntu-24.04, macos-15, windows-2025, bundle-linux; artifact `orkivo-linux-x64`, 86 MiB). Earlier runs 47632393950 and 47641142929 FAILED on macOS (session-wide kill), fixed in `92ff606` and `35b7269` |
 
 New tests cover:
 - the session-wide kill (verified to fail without the fix);
@@ -87,7 +87,7 @@ Note: Settings in Simple Mode contains the words "terminal" and "CLI" in the Mod
 ## 6. Findings
 | ID | Severity | Finding | Status |
 |---|---|---|---|
-| F1 | Medium | Agent processes outliving Stop | **Fixed on Linux** (session-wide kill). macOS untested; a process that calls `setsid` itself is still out of reach. Windows deferred |
+| F1 | Medium | Agent processes outliving Stop | **Fixed on Linux; test PASSES on macOS CI** (session-wide kill). Native macOS untested; a process that calls `setsid` itself is still out of reach. Windows deferred |
 | F5 | Low | JS bundle > 500 kB | Carried over |
 | F6 | Low | Unexplained app close (Phase 04) | Not reproduced in 65 min idle soak or UAT |
 | F8 | Low | Codex app-server network calls without a login | Carried over (no adapter built) |
@@ -106,7 +106,6 @@ No critical or high findings.
 | Verified installers | AppImage PASS; `.deb` built and inspected, install NOT RUN; unsigned |
 
 **Before calling Linux Beta ready:**
-- approve a CI run, which also builds the installers;
 - install and uninstall the `.deb` once on Debian or Ubuntu;
 - do one keyboard-only pass.
 
