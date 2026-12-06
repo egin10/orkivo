@@ -3,6 +3,7 @@
 //! No Tauri dependency.
 pub mod anthropic;
 pub mod chat;
+pub mod host;
 pub mod provider;
 pub mod pty;
 pub mod secrets;

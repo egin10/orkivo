@@ -67,7 +67,7 @@ Out of scope: an attacker who already controls the host machine or the user's ac
 | `rcgen` | 0.14 | Generate the host's self-signed certificate |
 | `tokio-rustls`, `rustls` | 0.26, 0.23 (already in the lockfile) | TLS; becomes a direct dependency |
 
-Versions come from crates.io on 2026-12-06. The exact feature flags and the crypto provider (`ring`, matching what `reqwest` already uses) are checked when they are added. `cargo audit` must stay clean.
+Versions come from crates.io on 2026-12-06. The exact feature flags and the crypto provider (`aws-lc-rs`, matching what `reqwest` already uses; checked when added in P7-02) are checked when they are added. `cargo audit` must stay clean.
 
 ## Alternatives
 - **Tailscale encryption only, plain WebSocket.** Rejected: ARCHITECTURE asks for application-level authentication, and a misconfigured route would expose the terminal in clear text.
