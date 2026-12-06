@@ -1,6 +1,12 @@
 //! Thin Tauri layer: typed commands over orkivo-core. No generic shell, argv or filesystem IPC:
 //! sessions launch only a confirmed provider executable in a stored workspace folder.
+use orkivo_core::anthropic;
+use orkivo_core::chat::{
+    self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, TurnEvent,
+    Turns,
+};
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
+use orkivo_core::secrets::{OsKeyring, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
 use orkivo_core::storage::{ConnectionProfile, NewWorkspace, SessionRecord, Store, Workspace};
 use serde::Serialize;
@@ -26,6 +32,8 @@ impl From<orkivo_core::Error> for IpcError {
 
 type R<T> = Result<T, IpcError>;
 type Sup = Arc<Supervisor>;
+type Secrets = Arc<dyn SecretStore>;
+type Api = Arc<anthropic::Client>;
 
 /// Output is sent as a raw frame `[seq: u64 LE][bytes]` (ArrayBuffer in JS, no JSON number
 /// arrays); state and exit events are JSON.
@@ -211,6 +219,110 @@ async fn pick_folder() -> Option<String> {
         .map(|f| f.path().to_string_lossy().into_owned())
 }
 
+/// Blocking credential-store calls (D-Bus, Keychain) run off the async runtime.
+async fn secrets_call<T: Send + 'static>(
+    s: &Secrets,
+    f: impl FnOnce(&dyn SecretStore) -> orkivo_core::Result<T> + Send + 'static,
+) -> R<T> {
+    let s = s.clone();
+    tauri::async_runtime::spawn_blocking(move || f(s.as_ref()))
+        .await
+        .map_err(|_| orkivo_core::Error::Io("credential store task failed".into()))?
+        .map_err(Into::into)
+}
+
+/// Write-only: no command returns the key.
+#[tauri::command]
+async fn set_api_key(secrets: State<'_, Secrets>, key: String) -> R<()> {
+    secrets_call(&secrets, move |s| s.set(&key)).await
+}
+
+#[tauri::command]
+async fn has_api_key(secrets: State<'_, Secrets>) -> R<bool> {
+    secrets_call(&secrets, |s| s.get().map(|k| k.is_some())).await
+}
+
+#[tauri::command]
+async fn delete_api_key(secrets: State<'_, Secrets>) -> R<()> {
+    secrets_call(&secrets, |s| s.delete()).await
+}
+
+#[tauri::command]
+async fn list_conversations(store: State<'_, Store>, workspace_id: String) -> R<Vec<Conversation>> {
+    Ok(store.list_conversations(&workspace_id).await?)
+}
+
+#[tauri::command]
+async fn create_conversation(store: State<'_, Store>, workspace_id: String) -> R<Conversation> {
+    Ok(store.create_conversation(&workspace_id).await?)
+}
+
+#[tauri::command]
+async fn get_conversation(store: State<'_, Store>, id: String) -> R<ConversationDetail> {
+    Ok(store.get_conversation(&id).await?)
+}
+
+#[tauri::command]
+async fn pick_attachment() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a text document to attach")
+        .add_filter("Text", &["txt", "md", "markdown", "csv", "json", "log"])
+        .add_filter("All files", &["*"])
+        .pick_file()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+async fn preview_attachment(path: String) -> R<AttachmentPreview> {
+    tauri::async_runtime::spawn_blocking(move || chat::preview_attachment(&path))
+        .await
+        .map_err(|_| orkivo_core::Error::Io("preview task failed".into()))?
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+async fn reapprove_attachment(store: State<'_, Store>, id: String, sha256: String) -> R<()> {
+    Ok(store.reapprove_attachment(&id, &sha256).await?)
+}
+
+/// Streams one turn. Resolves with the final assistant message; Stop uses `cancel_turn`.
+#[tauri::command]
+async fn send_message(
+    store: State<'_, Store>,
+    api: State<'_, Api>,
+    secrets: State<'_, Secrets>,
+    turns: State<'_, Turns>,
+    turn: NewTurn,
+    on_event: Channel<TurnEvent>,
+) -> R<ChatMessage> {
+    let guard = turns.begin(&turn.conversation_id)?;
+    let key = secrets_call(&secrets, |s| s.get())
+        .await?
+        .ok_or(orkivo_core::Error::NoApiKey)?;
+    Ok(
+        chat::run_turn(&store, &api, &key, turn, &guard.cancel, |ev| {
+            let _ = on_event.send(ev);
+        })
+        .await?,
+    )
+}
+
+#[tauri::command]
+fn cancel_turn(turns: State<'_, Turns>, conversation_id: String) -> R<()> {
+    Ok(turns.cancel(&conversation_id)?)
+}
+
+/// Release builds always use the official endpoint; debug builds may point at a local fake
+/// server for UAT without provider calls.
+fn api_base_url() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(url) = std::env::var("ORKIVO_ANTHROPIC_BASE_URL") {
+        return url;
+    }
+    anthropic::DEFAULT_BASE_URL.to_owned()
+}
+
 #[tauri::command]
 async fn list_sessions(store: State<'_, Store>) -> R<Vec<SessionRecord>> {
     Ok(store.list_sessions(100).await?)
@@ -232,7 +344,18 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         ack_session_output,
         stop_session,
         list_sessions,
-        pick_folder
+        pick_folder,
+        set_api_key,
+        has_api_key,
+        delete_api_key,
+        list_conversations,
+        create_conversation,
+        get_conversation,
+        pick_attachment,
+        preview_attachment,
+        reapprove_attachment,
+        send_message,
+        cancel_turn
     ])
 }
 
@@ -242,6 +365,7 @@ fn init_state(db: &std::path::Path) -> Result<(Store, Sup), orkivo_core::Error> 
     let store = tauri::async_runtime::block_on(async {
         let store = Store::open(db).await?;
         store.reconcile_interrupted().await?;
+        store.reconcile_interrupted_turns().await?;
         Ok::<_, orkivo_core::Error>(store)
     })?;
     let rt = tauri::async_runtime::handle().inner().clone();
@@ -258,12 +382,20 @@ pub fn run() {
             let (store, sup) = init_state(&dir.join("orkivo.db"))?;
             app.manage(store);
             app.manage(sup);
+            app.manage::<Secrets>(Arc::new(OsKeyring));
+            app.manage::<Api>(Arc::new(anthropic::Client::new(&api_base_url())?));
+            app.manage(Turns::default());
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("failed to build Orkivo")
         .run(|app, event| {
             // Alpha policy: stop all sessions on exit, bounded wait (confirmation is Phase 02).
+            if let tauri::RunEvent::Exit = event
+                && let Some(turns) = app.try_state::<Turns>()
+            {
+                turns.cancel_all();
+            }
             if let tauri::RunEvent::Exit = event
                 && let Some(sup) = app.try_state::<Sup>()
             {
@@ -336,6 +468,11 @@ mod tests {
         let app = with_commands(mock_builder())
             .manage(store)
             .manage(sup)
+            .manage::<Secrets>(Arc::new(orkivo_core::secrets::MemoryStore::default()))
+            .manage::<Api>(Arc::new(
+                anthropic::Client::new("http://127.0.0.1:9").unwrap(),
+            ))
+            .manage(Turns::default())
             .build(mock_context(noop_assets()))
             .unwrap();
         let wv = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -423,6 +560,66 @@ mod tests {
         assert_eq!(
             invoke(&wv, "list_sessions", serde_json::json!({})).unwrap(),
             serde_json::json!([])
+        );
+
+        // Chat: the key is write-only; history and turn commands validate first.
+        let none = serde_json::json!({});
+        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
+        let err = invoke(&wv, "set_api_key", serde_json::json!({"key": "has space"})).unwrap_err();
+        assert_eq!(err["code"], "INVALID_INPUT");
+        let set = invoke(&wv, "set_api_key", serde_json::json!({"key": "sk-test"})).unwrap();
+        assert!(set.is_null(), "no command echoes the key");
+        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), true);
+        let conv = invoke(
+            &wv,
+            "create_conversation",
+            serde_json::json!({"workspaceId": ws["id"]}),
+        )
+        .unwrap();
+        assert_eq!(conv["model"], "claude-opus-5-5");
+        let detail = invoke(
+            &wv,
+            "get_conversation",
+            serde_json::json!({"id": conv["id"]}),
+        )
+        .unwrap();
+        assert_eq!(detail["messages"], serde_json::json!([]));
+        let list = invoke(
+            &wv,
+            "list_conversations",
+            serde_json::json!({"workspaceId": ws["id"]}),
+        )
+        .unwrap();
+        assert_eq!(list.as_array().unwrap().len(), 1);
+        let turn = |id: &serde_json::Value| {
+            serde_json::json!({
+            "turn": {"conversationId": id, "text": "hi", "attachment": null},
+            "onEvent": "__CHANNEL__:2"})
+        };
+        assert_eq!(
+            invoke(&wv, "send_message", turn(&"nope".into())).unwrap_err()["code"],
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            invoke(
+                &wv,
+                "cancel_turn",
+                serde_json::json!({"conversationId": conv["id"]})
+            )
+            .unwrap_err()["code"],
+            "NOT_RUNNING"
+        );
+        let err = invoke(
+            &wv,
+            "preview_attachment",
+            serde_json::json!({"path": "rel.txt"}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "INVALID_INPUT");
+        invoke(&wv, "delete_api_key", none.clone()).unwrap();
+        assert_eq!(
+            invoke(&wv, "send_message", turn(&conv["id"])).unwrap_err()["code"],
+            "NO_API_KEY"
         );
 
         // No generic execution surface exists.

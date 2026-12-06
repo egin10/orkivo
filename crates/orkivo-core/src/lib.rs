@@ -1,7 +1,11 @@
 //! Orkivo core: storage, providers (detection, capabilities, executable trust), PTY and the
-//! session supervisor. No Tauri dependency.
+//! session supervisor, structured chat (Anthropic Messages API) and the credential store.
+//! No Tauri dependency.
+pub mod anthropic;
+pub mod chat;
 pub mod provider;
 pub mod pty;
+pub mod secrets;
 pub mod session;
 pub mod storage;
 
@@ -19,6 +23,14 @@ pub enum Error {
     NotRunning,
     Storage(String),
     Io(String),
+    /// The OS credential store is missing or refused access. There is no plaintext fallback.
+    CredentialStore(String),
+    NoApiKey,
+    /// An approved attachment changed or disappeared; it must be approved again.
+    AttachmentChanged(String),
+    /// The provider returned an error (HTTP status or stream `error` event). Never contains the key.
+    Provider(String),
+    Busy,
 }
 
 impl Error {
@@ -33,6 +45,11 @@ impl Error {
             Error::NotRunning => "NOT_RUNNING",
             Error::Storage(_) => "STORAGE",
             Error::Io(_) => "IO",
+            Error::CredentialStore(_) => "CREDENTIAL_STORE_UNAVAILABLE",
+            Error::NoApiKey => "NO_API_KEY",
+            Error::AttachmentChanged(_) => "ATTACHMENT_CHANGED",
+            Error::Provider(_) => "PROVIDER_ERROR",
+            Error::Busy => "BUSY",
         }
     }
 }
@@ -44,7 +61,12 @@ impl fmt::Display for Error {
             | Error::Conflict(m)
             | Error::ExecutableUntrusted(m)
             | Error::Storage(m)
-            | Error::Io(m) => f.write_str(m),
+            | Error::Io(m)
+            | Error::CredentialStore(m)
+            | Error::AttachmentChanged(m)
+            | Error::Provider(m) => f.write_str(m),
+            Error::NoApiKey => f.write_str("no Anthropic API key is set"),
+            Error::Busy => f.write_str("a turn is already running in this conversation"),
             Error::NotFound => f.write_str("not found"),
             Error::ExecutableChanged => {
                 f.write_str("executable changed since it was confirmed; confirm it again")

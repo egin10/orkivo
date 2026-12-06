@@ -85,12 +85,28 @@ beforeEach(() => {
         workspaces.push({ id: String(workspaces.length + 1), name: input.name, rootPath: input.rootPath, category: null, createdAt: "", updatedAt: "" });
         return workspaces.at(-1);
       }
+      case "has_api_key":
+        return calls.some((c) => c.cmd === "set_api_key");
+      case "set_api_key":
+        return null;
     }
   });
 });
 afterEach(() => {
   cleanup();
   clearMocks();
+});
+
+test("API key is write-only: saved to the credential store, cleared from the form, never shown", async () => {
+  render(<App />);
+  const field = await screen.findByLabelText("Anthropic API key");
+  expect(field).toHaveAttribute("type", "password");
+  await userEvent.type(field, "sk-ant-test");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Key saved")).toBeInTheDocument();
+  expect(calls.find((c) => c.cmd === "set_api_key")?.args).toEqual({ key: "sk-ant-test" });
+  expect(field).toHaveValue("");
+  expect(document.body.textContent).not.toContain("sk-ant-test");
 });
 
 test("overview shows found and missing providers without fake data", async () => {

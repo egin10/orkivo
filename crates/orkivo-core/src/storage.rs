@@ -101,7 +101,7 @@ const MAX_NAME: usize = 100;
 
 #[derive(Clone)]
 pub struct Store {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
 impl Store {

@@ -1,17 +1,19 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Folder, FolderOpen, Moon, Play, Sun } from "lucide-react";
+import { Folder, FolderOpen, KeyRound, Moon, Play, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertDialog, AlertDialogContent, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
+import { Chat } from "@/Chat";
 import { SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
 
 const SECTIONS = [
   "Overview",
   "Workspaces",
   "Sessions",
+  "Chat",
   "AI Agents",
   "Usage",
   "MCP Tools",
@@ -87,10 +89,16 @@ export default function App() {
       </nav>
       <main className="flex min-w-0 flex-1 flex-col overflow-auto p-6">
         <h1 className="mb-4 border-b-2 border-border pb-3 font-heading text-2xl font-semibold">{section}</h1>
-        {section === "Overview" && <Providers />}
+        {section === "Overview" && (
+          <div className="flex flex-col gap-4">
+            <Providers />
+            <ApiKeyCard />
+          </div>
+        )}
         {section === "Workspaces" && <Workspaces onStartSession={openSession} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
         <SessionTerminal visible={section === "Sessions"} onLive={setLive} request={sessionRequest} onNavigate={setSection} />
+        <Chat visible={section === "Chat"} onNavigate={setSection} />
         {PLANNED[section] && <Empty text={PLANNED[section]} />}
       </main>
     </div>
@@ -286,5 +294,47 @@ function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
         </div>
       </AlertDialogContent>
     </AlertDialog.Root>
+  );
+}
+
+/** Write-only: the key goes to the OS credential store and is never read back into the UI. */
+function ApiKeyCard() {
+  const [has, setHas] = useState<boolean | null>(null);
+  const [key, setKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => void api.hasApiKey().then(setHas, (e) => setError(errorMessage(e))), []);
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    api.setApiKey(key).then(() => (setKey(""), setHas(true)), (e) => setError(errorMessage(e)));
+  };
+  const remove = () => api.deleteApiKey().then(() => setHas(false), (e) => setError(errorMessage(e)));
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <KeyRound aria-hidden className="size-4" /> Anthropic API
+          {has && <Badge variant="secondary">Key saved</Badge>}
+        </CardTitle>
+        <CardDescription>
+          Used by Chat. Your own key, billed to your Anthropic account. It is kept in the operating system's credential store, never in Orkivo's files, and cannot be shown again.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-2 text-sm">
+        <form onSubmit={save} className="flex gap-2">
+          <Input
+            type="password"
+            autoComplete="off"
+            aria-label="Anthropic API key"
+            placeholder={has ? "Replace the saved key" : "Paste your API key"}
+            value={key}
+            onChange={(e) => setKey(e.target.value)}
+          />
+          <Button type="submit" disabled={!key.trim()}>Save</Button>
+          {has && <Button type="button" variant="outline" onClick={remove}>Remove</Button>}
+        </form>
+        {error && <p role="alert" className="text-destructive">{error}</p>}
+      </CardContent>
+    </Card>
   );
 }
