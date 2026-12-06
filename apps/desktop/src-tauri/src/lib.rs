@@ -5,10 +5,13 @@ use orkivo_core::chat::{
     self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
     Profile, TurnEvent, Turns,
 };
+use orkivo_core::host::{self, Host, HostIdentity, PairingCode};
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
-use orkivo_core::secrets::{OsKeyring, SecretStore};
+use orkivo_core::secrets::{HOST_IDENTITY, OsKeyring, OsSecret, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
-use orkivo_core::storage::{ConnectionProfile, NewWorkspace, SessionRecord, Store, Workspace};
+use orkivo_core::storage::{
+    ConnectionProfile, HostDevice, NewWorkspace, SessionRecord, Store, Workspace,
+};
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
 use serde::Serialize;
 use std::sync::Arc;
@@ -35,6 +38,10 @@ type R<T> = Result<T, IpcError>;
 type Sup = Arc<Supervisor>;
 type Secrets = Arc<dyn SecretStore>;
 type Api = Arc<anthropic::Client>;
+/// The Host's TLS identity in the OS credential store (ADR 0009).
+struct HostSecrets(Arc<dyn SecretStore>);
+/// The running Host, if the user turned it on. Off at every app start.
+type HostSlot = tauri::async_runtime::Mutex<Option<Host>>;
 
 /// Output is sent as a raw frame `[seq: u64 LE][bytes]` (ArrayBuffer in JS, no JSON number
 /// arrays); state and exit events are JSON.
@@ -401,6 +408,8 @@ async fn delete_all_data(
     sup: State<'_, Sup>,
     turns: State<'_, Turns>,
     secrets: State<'_, Secrets>,
+    host_slot: State<'_, HostSlot>,
+    host_secrets: State<'_, HostSecrets>,
     confirm: String,
 ) -> R<()> {
     if confirm != "DELETE" {
@@ -410,7 +419,85 @@ async fn delete_all_data(
         return Err(orkivo_core::Error::Busy.into());
     }
     store.delete_all().await?;
+    if let Some(h) = host_slot.lock().await.take() {
+        h.stop();
+    }
+    secrets_call(&host_secrets.0, |s| s.delete()).await?;
     secrets_call(&secrets, |s| s.delete()).await
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HostStatus {
+    /// `ip:port` while running.
+    address: Option<String>,
+    fingerprint: Option<String>,
+    devices: Vec<HostDevice>,
+}
+
+#[tauri::command]
+async fn host_status(store: State<'_, Store>, slot: State<'_, HostSlot>) -> R<HostStatus> {
+    let slot = slot.lock().await;
+    Ok(HostStatus {
+        address: slot.as_ref().map(|h| h.local_addr().to_string()),
+        fingerprint: slot.as_ref().map(|h| h.fingerprint.clone()),
+        devices: store.list_devices().await?,
+    })
+}
+
+/// Starts the Host on one address of this machine, e.g. its Tailscale IP and a port.
+#[tauri::command]
+async fn host_start(
+    store: State<'_, Store>,
+    slot: State<'_, HostSlot>,
+    host_secrets: State<'_, HostSecrets>,
+    address: String,
+) -> R<HostStatus> {
+    let addr: std::net::SocketAddr = address.trim().parse().map_err(|_| {
+        orkivo_core::Error::InvalidInput("enter an address and port, like 100.64.0.1:47300".into())
+    })?;
+    host::check_bind(addr)?;
+    let mut guard = slot.lock().await;
+    if guard.is_some() {
+        return Err(orkivo_core::Error::Conflict("the Host is already on".into()).into());
+    }
+    // Reuse the stored identity so paired devices keep trusting this machine.
+    let id = secrets_call(&host_secrets.0, |s| match s.get()? {
+        Some(v) => HostIdentity::from_secret(&v),
+        None => {
+            let id = HostIdentity::generate()?;
+            s.set(&id.to_secret())?;
+            Ok(id)
+        }
+    })
+    .await?;
+    *guard = Some(Host::start(addr, id, store.inner().clone()).await?);
+    drop(guard);
+    host_status(store, slot).await
+}
+
+#[tauri::command]
+async fn host_stop(slot: State<'_, HostSlot>) -> R<()> {
+    if let Some(h) = slot.lock().await.take() {
+        h.stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn host_pairing_code(slot: State<'_, HostSlot>, can_stop: bool) -> R<PairingCode> {
+    let slot = slot.lock().await;
+    let h = slot.as_ref().ok_or(orkivo_core::Error::NotRunning)?;
+    Ok(h.pairing_code(can_stop)?)
+}
+
+#[tauri::command]
+async fn host_revoke(store: State<'_, Store>, slot: State<'_, HostSlot>, id: String) -> R<()> {
+    match slot.lock().await.as_ref() {
+        Some(h) => h.revoke(&id).await?,
+        None => host::revoke_device(&store, &id).await?,
+    }
+    Ok(())
 }
 
 /// Streams one turn. Resolves with the final assistant message; Stop uses `cancel_turn`.
@@ -556,6 +643,11 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         data_folder,
         export_all_history,
         delete_all_data,
+        host_status,
+        host_start,
+        host_stop,
+        host_pairing_code,
+        host_revoke,
         send_message,
         cancel_turn
     ])
@@ -585,6 +677,8 @@ pub fn run() {
             app.manage(store);
             app.manage(sup);
             app.manage::<Secrets>(Arc::new(OsKeyring));
+            app.manage(HostSecrets(Arc::new(OsSecret(HOST_IDENTITY))));
+            app.manage(HostSlot::default());
             app.manage::<Api>(Arc::new(anthropic::Client::new(&api_base_url())?));
             app.manage(Turns::default());
             Ok(())
@@ -671,6 +765,10 @@ mod tests {
             .manage(store)
             .manage(sup)
             .manage::<Secrets>(Arc::new(orkivo_core::secrets::MemoryStore::default()))
+            .manage(HostSecrets(Arc::new(
+                orkivo_core::secrets::MemoryStore::default(),
+            )))
+            .manage(HostSlot::default())
             .manage::<Api>(Arc::new(
                 anthropic::Client::new("http://127.0.0.1:9").unwrap(),
             ))
@@ -766,6 +864,25 @@ mod tests {
 
         // Chat: the key is write-only; history and turn commands validate first.
         let none = serde_json::json!({});
+
+        // Host: off at start, validates the address, nothing to pair or revoke while off.
+        let st = invoke(&wv, "host_status", none.clone()).unwrap();
+        assert!(st["address"].is_null());
+        assert_eq!(st["devices"], serde_json::json!([]));
+        for a in ["0.0.0.0:47300", "nonsense", "127.0.0.1:47300"] {
+            let err = invoke(&wv, "host_start", serde_json::json!({"address": a})).unwrap_err();
+            assert_eq!(err["code"], "INVALID_INPUT", "{a}");
+        }
+        let err = invoke(
+            &wv,
+            "host_pairing_code",
+            serde_json::json!({"canStop": false}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "NOT_RUNNING");
+        let err = invoke(&wv, "host_revoke", serde_json::json!({"id": "nope"})).unwrap_err();
+        assert_eq!(err["code"], "NOT_FOUND");
+
         assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
         let err = invoke(&wv, "set_api_key", serde_json::json!({"key": "has space"})).unwrap_err();
         assert_eq!(err["code"], "INVALID_INPUT");

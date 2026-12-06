@@ -10,6 +10,7 @@ import { ApiKeyCard } from "@/ApiKey";
 import { Workbench } from "@/Workbench";
 import { Office } from "@/Office";
 import { PrivacyCard } from "@/Privacy";
+import { HostCard } from "@/Host";
 import type { LiveSession, SessionRequest } from "@/Terminal";
 
 const SECTIONS = [
@@ -244,6 +245,7 @@ function Settings({ simple }: { simple: boolean }) {
     <div className="flex flex-col gap-4">
       <ApiKeyCard guide={simple} />
       <PrivacyCard />
+      {!simple && <HostCard />}
     </div>
   );
 }

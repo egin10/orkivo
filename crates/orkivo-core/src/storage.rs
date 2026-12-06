@@ -39,6 +39,18 @@ pub struct ConnectionProfile {
     pub updated_at: String,
 }
 
+/// A device paired with this machine's Host (ADR 0009). The key hash never leaves the store.
+#[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct HostDevice {
+    pub id: String,
+    pub name: String,
+    #[serde(skip)]
+    pub key_hash: String,
+    pub can_stop: bool,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SessionState {
@@ -212,7 +224,55 @@ impl Store {
         sqlx::query("DELETE FROM connection_profiles")
             .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM host_devices")
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn insert_device(
+        &self,
+        name: &str,
+        key_hash: &str,
+        can_stop: bool,
+    ) -> Result<HostDevice> {
+        Ok(sqlx::query_as(
+            "INSERT INTO host_devices (id, name, key_hash, can_stop) VALUES (?, ?, ?, ?) RETURNING *",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(name)
+        .bind(key_hash)
+        .bind(can_stop)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    pub async fn list_devices(&self) -> Result<Vec<HostDevice>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM host_devices ORDER BY created_at")
+                .fetch_all(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn device_by_key_hash(&self, key_hash: &str) -> Result<Option<HostDevice>> {
+        Ok(
+            sqlx::query_as("SELECT * FROM host_devices WHERE key_hash = ?")
+                .bind(key_hash)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    pub async fn delete_device(&self, id: &str) -> Result<()> {
+        let res = sqlx::query("DELETE FROM host_devices WHERE id = ?")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if res.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
         Ok(())
     }
 
@@ -494,6 +554,7 @@ mod tests {
             .await
             .unwrap();
         store.insert_session("s1", &w.id, &p.id).await.unwrap();
+        store.insert_device("Laptop", "h", false).await.unwrap();
         assert_eq!(store.delete_all().await.unwrap_err().code(), "CONFLICT");
         store
             .set_session_state("s1", SessionState::Exited, Some(0))
@@ -502,6 +563,7 @@ mod tests {
         store.delete_all().await.unwrap();
         assert!(store.list_workspaces().await.unwrap().is_empty());
         assert!(store.list_profiles().await.unwrap().is_empty());
+        assert!(store.list_devices().await.unwrap().is_empty());
         assert!(store.list_sessions(10).await.unwrap().is_empty());
         assert!(
             tmp.path().join("t.db").exists(),

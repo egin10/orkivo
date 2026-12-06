@@ -5,6 +5,8 @@ use std::sync::Mutex;
 
 const SERVICE: &str = "dev.orkivo.desktop";
 const ACCOUNT: &str = "anthropic-api-key";
+/// The Host's TLS key and certificate (ADR 0009).
+pub const HOST_IDENTITY: &str = "host-tls-identity";
 const MAX_KEY: usize = 512;
 
 pub trait SecretStore: Send + Sync {
@@ -17,6 +19,40 @@ pub struct OsKeyring;
 
 fn entry() -> Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, ACCOUNT).map_err(store_err)
+}
+
+/// Another Orkivo secret in the OS credential store, by account name (`HOST_IDENTITY`).
+/// Values are written as given: the caller validates them.
+pub struct OsSecret(pub &'static str);
+
+impl SecretStore for OsSecret {
+    fn get(&self) -> Result<Option<String>> {
+        match keyring::Entry::new(SERVICE, self.0)
+            .map_err(store_err)?
+            .get_password()
+        {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(store_err(e)),
+        }
+    }
+
+    fn set(&self, value: &str) -> Result<()> {
+        keyring::Entry::new(SERVICE, self.0)
+            .map_err(store_err)?
+            .set_password(value)
+            .map_err(store_err)
+    }
+
+    fn delete(&self) -> Result<()> {
+        match keyring::Entry::new(SERVICE, self.0)
+            .map_err(store_err)?
+            .delete_credential()
+        {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(store_err(e)),
+        }
+    }
 }
 
 /// Never format the keyring error itself: `BadEncoding` would carry the secret's bytes.

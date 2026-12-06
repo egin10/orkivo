@@ -208,6 +208,10 @@ export type WorkspaceDirectory = {
 };
 export type WorkspaceChange = { path: string; status: string };
 
+export type HostDevice = { id: string; name: string; canStop: boolean; createdAt: string };
+export type HostStatus = { address: string | null; fingerprint: string | null; devices: HostDevice[] };
+export type PairingCode = { code: string; expiresInSecs: number };
+
 export const api = {
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
   createWorkspace: (name: string, rootPath: string | null) =>
@@ -274,6 +278,12 @@ export const api = {
   exportAllHistory: () => invoke<string | null>("export_all_history"),
   /** `confirm` must be the word DELETE. */
   deleteAllData: (confirm: string) => invoke<void>("delete_all_data", { confirm }),
+  hostStatus: () => invoke<HostStatus>("host_status"),
+  /** `address` is one address of this machine and a port, e.g. its Tailscale IP. */
+  hostStart: (address: string) => invoke<HostStatus>("host_start", { address }),
+  hostStop: () => invoke<void>("host_stop"),
+  hostPairingCode: (canStop: boolean) => invoke<PairingCode>("host_pairing_code", { canStop }),
+  hostRevoke: (id: string) => invoke<void>("host_revoke", { id }),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
   createConversation: (workspaceId: string, profile: string | null) =>
     invoke<Conversation>("create_conversation", { workspaceId, profile }),
