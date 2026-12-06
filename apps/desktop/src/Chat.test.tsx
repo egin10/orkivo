@@ -9,6 +9,7 @@ import type { ChatMessage, Conversation, TurnEvent } from "./ipc";
 const ws = { id: "w1", name: "Notes", rootPath: null, category: null, createdAt: "", updatedAt: "" };
 const conv: Conversation = {
   id: "c1", workspaceId: "w1", provider: "anthropicApi", model: "claude-opus-5-5", title: "Budget review", createdAt: "", updatedAt: "",
+  profile: "summarize",
 };
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({
   id: "m", conversationId: "c1", seq: 0, role: "user", text: "", state: "COMPLETE", stopReason: null, error: null,
@@ -19,12 +20,14 @@ let calls: { cmd: string; args: Record<string, unknown> }[];
 let finish: ((m: ChatMessage) => void) | null;
 let channel: Channel<TurnEvent> | null;
 let sendError: unknown;
+let attachmentStatus: "changed" | "missing";
 
 beforeEach(() => {
   calls = [];
   finish = null;
   channel = null;
   sendError = null;
+  attachmentStatus = "changed";
   mockIPC((cmd, args) => {
     calls.push({ cmd, args: args as Record<string, unknown> });
     switch (cmd) {
@@ -39,7 +42,7 @@ beforeEach(() => {
           conversation: conv,
           messages: [
             msg({ id: "u0", text: "Old question", attachments: [
-              { id: "a0", messageId: "u0", path: "/d/old.txt", name: "old.txt", sha256: "x", size: 3, approvedAt: "", status: "changed" },
+              { id: "a0", messageId: "u0", path: "/d/old.txt", name: "old.txt", sha256: "x", size: 3, approvedAt: "", status: attachmentStatus },
             ] }),
             msg({ id: "r0", seq: 1, role: "assistant", text: "Old answer", servedModel: "claude-opus-4-8" }),
           ],
@@ -53,7 +56,17 @@ beforeEach(() => {
         channel = (args as { onEvent: Channel<TurnEvent> }).onEvent;
         return new Promise<ChatMessage>((resolve) => (finish = resolve));
       case "cancel_turn":
+      case "reapprove_attachment":
         return null;
+      case "list_profiles":
+        return [
+          { id: "summarize", name: "Summarize", description: "A short summary." },
+          { id: "qa", name: "Answer questions", description: "Grounded answers." },
+        ];
+      case "create_conversation":
+        return { ...conv, id: "c2", title: "New conversation", profile: (args as { profile: string }).profile };
+      case "save_markdown":
+        return "/home/r/Budget review.md";
     }
   });
 });
@@ -66,7 +79,7 @@ afterEach(() => {
 const emit = (e: TurnEvent) => (channel!.onmessage as (e: TurnEvent) => void)(e);
 
 test("history reopens with attachment status, fallback note and a re-approval action", async () => {
-  render(<Chat visible onNavigate={() => {}} />);
+  render(<Chat visible />);
   await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   expect(await screen.findByText("Old answer")).toBeVisible();
@@ -77,7 +90,7 @@ test("history reopens with attachment status, fallback note and a re-approval ac
 });
 
 test("a document is shown with its destination before approval, then streamed and stopped", async () => {
-  render(<Chat visible onNavigate={() => {}} />);
+  render(<Chat visible />);
   await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.click(await screen.findByRole("button", { name: /Attach document/ }));
@@ -111,11 +124,85 @@ test("a document is shown with its destination before approval, then streamed an
 
 test("a blocked send keeps its reason visible after the history reloads", async () => {
   sendError = { code: "ATTACHMENT_CHANGED", message: "“old.txt” changed or is missing since it was approved" };
-  render(<Chat visible onNavigate={() => {}} />);
+  render(<Chat visible />);
   await userEvent.click(screen.getByRole("tab", { name: "History" }));
   await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
   await userEvent.type(await screen.findByRole("textbox", { name: "Message" }), "Again");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect((await screen.findByRole("alert")).textContent).toContain("changed or is missing");
   expect(screen.getByRole("button", { name: "Review again" })).toBeTruthy();
+});
+
+test("a new conversation uses the chosen agent profile", async () => {
+  render(<Chat visible />);
+  await userEvent.selectOptions(await screen.findByRole("combobox", { name: "Agent" }), "qa");
+  expect(screen.getByText(/agent “Answer questions”: Grounded answers\./)).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: /New conversation/ }));
+  expect(calls.find((c) => c.cmd === "create_conversation")!.args).toEqual({ workspaceId: "w1", profile: "qa" });
+  expect(await screen.findByText(/Answer questions · Claude|Answer questions · Anthropic API/)).toBeTruthy();
+});
+
+test("a missing file can be selected again and approved", async () => {
+  attachmentStatus = "missing";
+  render(<Chat visible />);
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
+  expect(await screen.findByText(/File missing/)).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Select the file again" }));
+  expect((await screen.findByRole("dialog")).textContent).toContain("Budget is 10.");
+  await userEvent.click(screen.getByRole("button", { name: "Approve again" }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.cmd === "reapprove_attachment")?.args).toEqual({ id: "a0", path: "/d/brief.txt", sha256: "abc123abc123abc1" }),
+  );
+});
+
+test("a reply and the whole conversation can be saved as Markdown", async () => {
+  render(<Chat visible simple />);
+  await userEvent.click(screen.getByRole("tab", { name: "History" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Budget review" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Save as Markdown" }));
+  expect(calls.find((c) => c.cmd === "save_markdown")!.args).toEqual({ conversationId: "c1", messageId: "r0" });
+  expect((await screen.findByRole("status")).textContent).toContain("Saved to /home/r/Budget review.md");
+  await userEvent.click(screen.getByRole("button", { name: /Save conversation as Markdown/ }));
+  expect(calls.filter((c) => c.cmd === "save_markdown")[1].args).toEqual({ conversationId: "c1", messageId: null });
+  expect(screen.getByText(/Summarize · Claude · history is stored only on this computer/)).toBeTruthy();
+});
+
+test("a rejected key keeps the first-run card open with the reason", async () => {
+  let key = false;
+  mockIPC((cmd) => {
+    switch (cmd) {
+      case "list_workspaces": return [ws];
+      case "list_profiles": case "list_conversations": return [];
+      case "has_api_key": return key;
+      case "set_api_key": key = true; return null;
+      case "check_api_key":
+        throw { code: "PROVIDER_ERROR", message: "Anthropic API 401 authentication_error: invalid x-api-key" };
+    }
+  });
+  render(<Chat visible simple />);
+  await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-wrong");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/did not accept the API key/);
+  expect(screen.getByLabelText("Anthropic API key")).toBeInTheDocument();
+});
+
+test("a working key shows its confirmation until a conversation starts", async () => {
+  let key = false;
+  mockIPC((cmd) => {
+    switch (cmd) {
+      case "list_workspaces": return [ws];
+      case "list_profiles": case "list_conversations": return [];
+      case "has_api_key": return key;
+      case "set_api_key": key = true; return null;
+      case "check_api_key": return null;
+      case "create_conversation": return conv;
+    }
+  });
+  render(<Chat visible simple />);
+  await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-good");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/The key works/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /New conversation/ }));
+  await waitFor(() => expect(screen.queryByLabelText("Anthropic API key")).toBeNull());
 });

@@ -30,6 +30,55 @@ pub struct Conversation {
     pub title: String,
     pub created_at: String,
     pub updated_at: String,
+    /// Built-in agent profile id; `None` means no system prompt.
+    pub profile: Option<String>,
+}
+
+/// A built-in, read-only agent profile: a system prompt chosen when a conversation starts.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    #[serde(skip)]
+    pub system: &'static str,
+}
+
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        id: "summarize",
+        name: "Summarize",
+        description: "A short, faithful summary of the document.",
+        system: "You help a researcher work with documents they attach. Summarize faithfully: \
+                 keep the author's claims, numbers and caveats, do not add facts that are not \
+                 in the document, and say so when something is unclear. Answer in the language \
+                 of the user's message, in Markdown, starting with a one-paragraph summary.",
+    },
+    Profile {
+        id: "keyPoints",
+        name: "Extract key points",
+        description: "Main findings, figures and open questions as a list.",
+        system: "You help a researcher work with documents they attach. Extract the key points \
+                 as a Markdown list: main findings, important figures with their units, \
+                 methods, and open questions or limitations. Use only what the document says \
+                 and quote short phrases where precision matters. Answer in the language of \
+                 the user's message.",
+    },
+    Profile {
+        id: "qa",
+        name: "Answer questions",
+        description: "Answers grounded in the document, saying when it does not cover something.",
+        system: "You help a researcher work with documents they attach. Answer the user's \
+                 questions using the attached documents. Point to the part of the document \
+                 you rely on. If the documents do not answer the question, say so plainly \
+                 before adding anything from general knowledge, and label that part. Answer \
+                 in the language of the user's message, in Markdown.",
+    },
+];
+
+fn profile(id: &str) -> Option<&'static Profile> {
+    PROFILES.iter().find(|p| p.id == id)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
@@ -184,15 +233,23 @@ fn status_of(a: &Attachment) -> &'static str {
 }
 
 impl Store {
-    pub async fn create_conversation(&self, workspace_id: &str) -> Result<Conversation> {
+    pub async fn create_conversation(
+        &self,
+        workspace_id: &str,
+        profile_id: Option<&str>,
+    ) -> Result<Conversation> {
+        if profile_id.is_some_and(|p| profile(p).is_none()) {
+            return Err(Error::InvalidInput("unknown agent profile".into()));
+        }
         self.get_workspace(workspace_id).await?;
         Ok(sqlx::query_as(
-            "INSERT INTO conversations (id, workspace_id, provider, model, title)
-             VALUES (?, ?, 'anthropicApi', ?, 'New conversation') RETURNING *",
+            "INSERT INTO conversations (id, workspace_id, provider, model, title, profile)
+             VALUES (?, ?, 'anthropicApi', ?, 'New conversation', ?) RETURNING *",
         )
         .bind(uuid::Uuid::new_v4().to_string())
         .bind(workspace_id)
         .bind(anthropic::MODEL)
+        .bind(profile_id)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -236,25 +293,46 @@ impl Store {
         })
     }
 
-    /// Records a new approval of an existing attachment's current content.
-    pub async fn reapprove_attachment(&self, id: &str, sha256: &str) -> Result<()> {
-        let a: Attachment = sqlx::query_as("SELECT * FROM chat_attachments WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await?;
-        let p = preview_attachment(&a.path)?;
+    /// Records a new approval of an attachment: its current content, or a file the user
+    /// selected again because the original moved or disappeared.
+    pub async fn reapprove_attachment(&self, id: &str, path: &str, sha256: &str) -> Result<()> {
+        let p = preview_attachment(path)?;
         if p.sha256 != sha256 {
             return Err(Error::AttachmentChanged(
                 "the file changed again after the preview; review it again".into(),
             ));
         }
-        sqlx::query(
-            "UPDATE chat_attachments SET sha256 = ?, size = ?,
+        let done = sqlx::query(
+            "UPDATE chat_attachments SET path = ?, name = ?, sha256 = ?, size = ?,
                approved_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
         )
+        .bind(&p.path)
+        .bind(&p.name)
         .bind(&p.sha256)
         .bind(p.size as i64)
         .bind(id)
+        .execute(&self.pool)
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(Error::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Records a Markdown file the user saved from this conversation.
+    pub async fn record_export(
+        &self,
+        conversation_id: &str,
+        message_id: Option<&str>,
+        path: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO chat_exports (id, conversation_id, message_id, path) VALUES (?, ?, ?, ?)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(conversation_id)
+        .bind(message_id)
+        .bind(path)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -320,15 +398,90 @@ fn document(name: &str, data: String) -> Value {
     })
 }
 
-fn request_body(model: &str, messages: Vec<Value>) -> Value {
-    json!({
+fn request_body(model: &str, profile_id: Option<&str>, messages: Vec<Value>) -> Value {
+    let mut body = json!({
         "model": model,
         "max_tokens": MAX_TOKENS,
         "stream": true,
         "output_config": {"effort": EFFORT},
         "fallbacks": "default",
         "messages": messages,
-    })
+    });
+    if let Some(p) = profile_id.and_then(profile) {
+        body["system"] = json!(p.system);
+    }
+    body
+}
+
+/// Markdown for a whole conversation, or for one reply when `message_id` is given. Only
+/// completed or stopped replies are included; documents appear by name, not content.
+pub fn to_markdown(detail: &ConversationDetail, message_id: Option<&str>) -> Result<String> {
+    if let Some(id) = message_id {
+        let m = detail
+            .messages
+            .iter()
+            .find(|m| m.id == id && m.role == "assistant")
+            .ok_or(Error::NotFound)?;
+        return Ok(format!("{}\n", m.text.trim_end()));
+    }
+    let c = &detail.conversation;
+    let mut out = format!("# {}\n\n", c.title);
+    if let Some(p) = c.profile.as_deref().and_then(profile) {
+        out += &format!("Agent: {} · ", p.name);
+    }
+    out += &format!("Model: {} · Saved from Orkivo\n", c.model);
+    for m in &detail.messages {
+        let user = m.role == "user";
+        if !user && !matches!(m.state.as_str(), "COMPLETE" | "CANCELLED") {
+            continue;
+        }
+        out += if user {
+            "\n## You\n\n"
+        } else {
+            "\n## Assistant\n\n"
+        };
+        for a in &m.attachments {
+            out += &format!("> Document: {}\n\n", a.name);
+        }
+        if !m.text.is_empty() {
+            out += m.text.trim_end();
+            out += "\n";
+        }
+        if m.state == "CANCELLED" {
+            out += "\n_(stopped before the end)_\n";
+        }
+    }
+    Ok(out)
+}
+
+/// Writes `text` to a temporary file next to `path`, then renames it over `path`, so a
+/// failure never leaves a half-written file.
+pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    use std::io::Write;
+    if !path.is_absolute() {
+        return Err(Error::InvalidInput("save path must be absolute".into()));
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| Error::InvalidInput("save path has no folder".into()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| Error::InvalidInput("save path has no file name".into()))?;
+    let tmp = dir.join(format!(
+        ".{}.{}.tmp",
+        name.to_string_lossy(),
+        uuid::Uuid::new_v4()
+    ));
+    let res = (|| {
+        let mut f = std::fs::File::create_new(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(res?)
 }
 
 /// One running turn per conversation; dropping the guard releases the slot.
@@ -420,6 +573,7 @@ pub async fn run_turn(
     }
     let body = request_body(
         &detail.conversation.model,
+        detail.conversation.profile.as_deref(),
         build_messages(&detail.messages, new_user)?,
     );
 
@@ -565,7 +719,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let c = store.create_conversation(&ws.id).await.unwrap();
+        let c = store.create_conversation(&ws.id, None).await.unwrap();
         (store, c)
     }
 
@@ -692,15 +846,126 @@ mod tests {
         let a = &d.messages[0].attachments[0];
         assert_eq!(a.status, "changed");
         let fresh = preview_attachment(&a.path).unwrap();
-        assert!(store.reapprove_attachment(&a.id, &p.sha256).await.is_err());
+        assert!(
+            store
+                .reapprove_attachment(&a.id, &a.path, &p.sha256)
+                .await
+                .is_err()
+        );
         store
-            .reapprove_attachment(&a.id, &fresh.sha256)
+            .reapprove_attachment(&a.id, &a.path, &fresh.sha256)
             .await
             .unwrap();
         std::fs::remove_file(&doc).unwrap();
         let d = store.get_conversation(&c.id).await.unwrap();
         assert_eq!(d.messages[0].attachments[0].status, "missing");
         assert_eq!(d.messages[1].text, "Hello ✓");
+
+        // A missing file can be selected again from its new place (F3).
+        let moved = tmp.path().join("brief-v2.txt");
+        std::fs::write(&moved, "Budget is 12.").unwrap();
+        let m = preview_attachment(moved.to_str().unwrap()).unwrap();
+        let id = d.messages[0].attachments[0].id.clone();
+        store
+            .reapprove_attachment(&id, &m.path, &m.sha256)
+            .await
+            .unwrap();
+        let a = &store.get_conversation(&c.id).await.unwrap().messages[0].attachments[0];
+        assert_eq!((a.status, a.name.as_str()), ("ok", "brief-v2.txt"));
+        assert_eq!(
+            store
+                .reapprove_attachment("nope", &m.path, &m.sha256)
+                .await
+                .unwrap_err()
+                .code(),
+            "NOT_FOUND"
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_sets_the_system_prompt_and_unknown_ids_are_rejected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, c) = setup(&tmp).await;
+        assert!(c.profile.is_none());
+        assert!(request_body("m", None, vec![]).get("system").is_none());
+        let e = store
+            .create_conversation(&c.workspace_id, Some("hacker"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "INVALID_INPUT");
+        let c = store
+            .create_conversation(&c.workspace_id, Some("summarize"))
+            .await
+            .unwrap();
+        assert_eq!(c.profile.as_deref(), Some("summarize"));
+
+        let (url, h) = fake_server("200 OK", sse(HAPPY), false).await;
+        run_turn(
+            &store,
+            &Client::new(&url).unwrap(),
+            "k",
+            NewTurn {
+                conversation_id: c.id.clone(),
+                text: "Hi".into(),
+                attachment: None,
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let body = body_of(&h.await.unwrap());
+        assert_eq!(body["system"], PROFILES[0].system);
+    }
+
+    #[tokio::test]
+    async fn markdown_export_and_atomic_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, c) = setup(&tmp).await;
+        let (url, _h) = fake_server("200 OK", sse(HAPPY), false).await;
+        run_turn(
+            &store,
+            &Client::new(&url).unwrap(),
+            "k",
+            NewTurn {
+                conversation_id: c.id.clone(),
+                text: "Summarize".into(),
+                attachment: None,
+            },
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        let d = store.get_conversation(&c.id).await.unwrap();
+        let all = to_markdown(&d, None).unwrap();
+        assert!(all.starts_with("# Summarize\n"), "{all}");
+        assert!(all.contains("## You\n\nSummarize\n") && all.contains("## Assistant\n\nHello ✓\n"));
+        assert_eq!(
+            to_markdown(&d, Some(&d.messages[1].id)).unwrap(),
+            "Hello ✓\n"
+        );
+        assert_eq!(
+            to_markdown(&d, Some(&d.messages[0].id)).unwrap_err().code(),
+            "NOT_FOUND"
+        );
+
+        let out = tmp.path().join("out.md");
+        std::fs::write(&out, "old").unwrap();
+        write_atomic(&out, &all).unwrap();
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), all);
+        assert!(write_atomic(Path::new("rel.md"), "x").is_err());
+        assert!(write_atomic(&tmp.path().join("no/such/dir.md"), "x").is_err());
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "no temp files left behind");
+        store
+            .record_export(&c.id, Some(&d.messages[1].id), out.to_str().unwrap())
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

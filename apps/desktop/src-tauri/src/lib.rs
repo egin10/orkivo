@@ -2,8 +2,8 @@
 //! sessions launch only a confirmed provider executable in a stored workspace folder.
 use orkivo_core::anthropic;
 use orkivo_core::chat::{
-    self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, TurnEvent,
-    Turns,
+    self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
+    Profile, TurnEvent, Turns,
 };
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
 use orkivo_core::secrets::{OsKeyring, SecretStore};
@@ -247,14 +247,34 @@ async fn delete_api_key(secrets: State<'_, Secrets>) -> R<()> {
     secrets_call(&secrets, |s| s.delete()).await
 }
 
+/// Checks the stored key with a request that runs no inference (`GET /v1/models`).
+#[tauri::command]
+async fn check_api_key(api: State<'_, Api>, secrets: State<'_, Secrets>) -> R<()> {
+    let key = secrets_call(&secrets, |s| s.get())
+        .await?
+        .ok_or(orkivo_core::Error::NoApiKey)?;
+    Ok(api.check_key(&key).await?)
+}
+
+#[tauri::command]
+fn list_profiles() -> Vec<Profile> {
+    PROFILES.to_vec()
+}
+
 #[tauri::command]
 async fn list_conversations(store: State<'_, Store>, workspace_id: String) -> R<Vec<Conversation>> {
     Ok(store.list_conversations(&workspace_id).await?)
 }
 
 #[tauri::command]
-async fn create_conversation(store: State<'_, Store>, workspace_id: String) -> R<Conversation> {
-    Ok(store.create_conversation(&workspace_id).await?)
+async fn create_conversation(
+    store: State<'_, Store>,
+    workspace_id: String,
+    profile: Option<String>,
+) -> R<Conversation> {
+    Ok(store
+        .create_conversation(&workspace_id, profile.as_deref())
+        .await?)
 }
 
 #[tauri::command]
@@ -282,8 +302,60 @@ async fn preview_attachment(path: String) -> R<AttachmentPreview> {
 }
 
 #[tauri::command]
-async fn reapprove_attachment(store: State<'_, Store>, id: String, sha256: String) -> R<()> {
-    Ok(store.reapprove_attachment(&id, &sha256).await?)
+async fn reapprove_attachment(
+    store: State<'_, Store>,
+    id: String,
+    path: String,
+    sha256: String,
+) -> R<()> {
+    Ok(store.reapprove_attachment(&id, &path, &sha256).await?)
+}
+
+/// Saves a conversation (or one reply) as Markdown. The path comes from the native save
+/// dialog, which also confirms overwrites; the webview never supplies a path. Returns the
+/// saved path, or `None` if the user cancelled.
+#[tauri::command]
+async fn save_markdown(
+    store: State<'_, Store>,
+    conversation_id: String,
+    message_id: Option<String>,
+) -> R<Option<String>> {
+    let detail = store.get_conversation(&conversation_id).await?;
+    let text = chat::to_markdown(&detail, message_id.as_deref())?;
+    let stem: String = detail
+        .conversation
+        .title
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == ' ' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(60)
+        .collect();
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Save as Markdown")
+        .set_file_name(format!("{}.md", stem.trim()))
+        .add_filter("Markdown", &["md"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let path = file.path().to_path_buf();
+    tauri::async_runtime::spawn_blocking({
+        let path = path.clone();
+        move || chat::write_atomic(&path, &text)
+    })
+    .await
+    .map_err(|_| orkivo_core::Error::Io("save task failed".into()))??;
+    let saved = path.to_string_lossy().into_owned();
+    store
+        .record_export(&conversation_id, message_id.as_deref(), &saved)
+        .await?;
+    Ok(Some(saved))
 }
 
 /// Streams one turn. Resolves with the final assistant message; Stop uses `cancel_turn`.
@@ -348,12 +420,15 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         set_api_key,
         has_api_key,
         delete_api_key,
+        check_api_key,
+        list_profiles,
         list_conversations,
         create_conversation,
         get_conversation,
         pick_attachment,
         preview_attachment,
         reapprove_attachment,
+        save_markdown,
         send_message,
         cancel_turn
     ])
@@ -577,6 +652,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(conv["model"], "claude-opus-5-5");
+        assert!(conv["profile"].is_null());
+        let profiles = invoke(&wv, "list_profiles", none.clone()).unwrap();
+        assert_eq!(profiles[0]["id"], "summarize");
+        assert!(
+            profiles[0].get("system").is_none(),
+            "prompts stay in the core"
+        );
+        let err = invoke(
+            &wv,
+            "create_conversation",
+            serde_json::json!({"workspaceId": ws["id"], "profile": "nope"}),
+        )
+        .unwrap_err();
+        assert_eq!(err["code"], "INVALID_INPUT");
         let detail = invoke(
             &wv,
             "get_conversation",
@@ -616,7 +705,21 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err["code"], "INVALID_INPUT");
+        let err = invoke(
+            &wv,
+            "save_markdown",
+            serde_json::json!({"conversationId": conv["id"], "messageId": "nope"}),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err["code"], "NOT_FOUND",
+            "bad input fails before any dialog"
+        );
         invoke(&wv, "delete_api_key", none.clone()).unwrap();
+        assert_eq!(
+            invoke(&wv, "check_api_key", none.clone()).unwrap_err()["code"],
+            "NO_API_KEY"
+        );
         assert_eq!(
             invoke(&wv, "send_message", turn(&conv["id"])).unwrap_err()["code"],
             "NO_API_KEY"

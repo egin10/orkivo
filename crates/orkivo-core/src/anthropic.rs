@@ -97,6 +97,26 @@ fn net(e: reqwest::Error) -> Error {
     Error::Provider(format!("network error: {}", e.without_url()))
 }
 
+/// Turns a non-2xx response into a `Provider` error with the status and request id.
+async fn http_error(resp: reqwest::Response) -> Result<reqwest::Response> {
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let id = resp
+        .headers()
+        .get("request-id")
+        .and_then(|h| h.to_str().ok())
+        .map(|s| format!(" (request-id {s})"))
+        .unwrap_or_default();
+    let bytes = resp.bytes().await.unwrap_or_default();
+    let v: Value =
+        serde_json::from_slice(&bytes[..bytes.len().min(MAX_ERROR_BODY)]).unwrap_or_default();
+    Err(Error::Provider(
+        describe(&v["error"], Some(status.as_u16())) + &id,
+    ))
+}
+
 pub struct Client {
     http: reqwest::Client,
     base_url: String,
@@ -114,6 +134,20 @@ impl Client {
             http,
             base_url: base_url.trim_end_matches('/').to_owned(),
         })
+    }
+
+    /// Checks a key with `GET /v1/models`, which lists models and runs no inference.
+    pub async fn check_key(&self, key: &str) -> Result<()> {
+        let resp = self
+            .http
+            .get(format!("{}/v1/models?limit=1", self.base_url))
+            .header("x-api-key", key)
+            .header("anthropic-version", API_VERSION)
+            .timeout(Duration::from_secs(20))
+            .send()
+            .await
+            .map_err(net)?;
+        http_error(resp).await.map(drop)
     }
 
     /// Streams one request. Cancelling drops the connection and returns the outcome so far
@@ -137,21 +171,7 @@ impl Client {
             _ = cancel.cancelled() => { out.cancelled = true; return Ok(out) }
             r = req.send() => r.map_err(net)?,
         };
-        let status = resp.status();
-        if !status.is_success() {
-            let id = resp
-                .headers()
-                .get("request-id")
-                .and_then(|h| h.to_str().ok())
-                .map(|s| format!(" (request-id {s})"))
-                .unwrap_or_default();
-            let bytes = resp.bytes().await.unwrap_or_default();
-            let v: Value = serde_json::from_slice(&bytes[..bytes.len().min(MAX_ERROR_BODY)])
-                .unwrap_or_default();
-            return Err(Error::Provider(
-                describe(&v["error"], Some(status.as_u16())) + &id,
-            ));
-        }
+        let resp = http_error(resp).await?;
         let mut stream = resp.bytes_stream();
         let mut parser = SseParser::default();
         loop {
@@ -373,6 +393,29 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("ended before"));
         assert_eq!(text, "Hel");
+    }
+
+    #[tokio::test]
+    async fn check_key_uses_the_models_endpoint_and_reports_401() {
+        let (url, req) = fake_server("200 OK", r#"{"data":[]}"#.into(), false).await;
+        Client::new(&url)
+            .unwrap()
+            .check_key("sk-test")
+            .await
+            .unwrap();
+        let req = req.await.unwrap();
+        assert!(req.starts_with("GET /v1/models?limit=1 "), "{req}");
+        assert!(req.contains("x-api-key: sk-test"));
+
+        let body = r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#;
+        let (url, _) = fake_server("401 Unauthorized", body.into(), false).await;
+        let e = Client::new(&url)
+            .unwrap()
+            .check_key("sk-bad")
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "PROVIDER_ERROR");
+        assert!(e.to_string().contains("401") && !e.to_string().contains("sk-bad"));
     }
 
     #[tokio::test]

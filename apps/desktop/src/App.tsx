@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Folder, FolderOpen, KeyRound, Moon, Play, Sun } from "lucide-react";
+import { Folder, FolderOpen, Moon, Play, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertDialog, AlertDialogContent, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
+import { ApiKeyCard } from "@/ApiKey";
 import { Chat } from "@/Chat";
 import { SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
 
@@ -20,15 +21,23 @@ const SECTIONS = [
   "Skills",
   "Settings",
 ] as const;
-type Section = (typeof SECTIONS)[number];
+type Section = (typeof SECTIONS)[number] | "Documents";
+type Mode = "simple" | "advanced";
+/** Simple Mode: documents only, no terminal, Git or CLI wording. */
+const SIMPLE_SECTIONS: Section[] = ["Documents", "Workspaces", "Settings"];
 
 const PLANNED: Partial<Record<Section, string>> = {
   "AI Agents": "Agent profiles are planned for Phase 05.",
   Usage: "Local usage metrics are planned for Phase 05. No data is shown until a supported source exists.",
   "MCP Tools": "Curated MCP management is planned for Phase 05.",
   Skills: "Curated skills are planned for Phase 05.",
-  Settings: "More settings arrive in a later phase. Theme can be toggled from the sidebar.",
 };
+
+function useMode() {
+  const [mode, setMode] = useState<Mode>(() => (localStorage.getItem("mode") === "advanced" ? "advanced" : "simple"));
+  useEffect(() => localStorage.setItem("mode", mode), [mode]);
+  return [mode, setMode] as const;
+}
 
 function useTheme() {
   const [dark, setDark] = useState(
@@ -43,8 +52,15 @@ function useTheme() {
 }
 
 export default function App() {
-  const [section, setSection] = useState<Section>("Overview");
+  const [mode, setMode] = useMode();
+  const simple = mode === "simple";
+  const [section, setSection] = useState<Section>(simple ? "Documents" : "Overview");
   const [dark, toggleTheme] = useTheme();
+  const sections = simple ? SIMPLE_SECTIONS : SECTIONS;
+  const switchMode = (m: Mode) => {
+    setMode(m);
+    setSection("Settings");
+  };
   const [live, setLive] = useState<LiveSession | null>(null);
   const [sessionRequest, setSessionRequest] = useState<SessionRequest | null>(null);
   const openSession = (workspaceId: string) => {
@@ -60,7 +76,7 @@ export default function App() {
           </span>
           Orkivo
         </div>
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <Button
             key={s}
             variant="ghost"
@@ -95,11 +111,15 @@ export default function App() {
             <ApiKeyCard />
           </div>
         )}
-        {section === "Workspaces" && <Workspaces onStartSession={openSession} />}
+        {section === "Workspaces" && <Workspaces simple={simple} onStartSession={openSession} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
-        <SessionTerminal visible={section === "Sessions"} onLive={setLive} request={sessionRequest} onNavigate={setSection} />
-        <Chat visible={section === "Chat"} onNavigate={setSection} />
-        {PLANNED[section] && <Empty text={PLANNED[section]} />}
+        {/* Simple Mode has no terminal; a session started in Advanced Mode stays mounted until it ends. */}
+        {(!simple || live) && (
+          <SessionTerminal visible={section === "Sessions"} onLive={setLive} request={sessionRequest} onNavigate={setSection} />
+        )}
+        <Chat visible={section === "Chat" || section === "Documents"} simple={simple} />
+        {section === "Settings" && <Settings mode={mode} onMode={switchMode} />}
+        {!simple && PLANNED[section] && <Empty text={PLANNED[section]} />}
       </main>
     </div>
   );
@@ -168,7 +188,33 @@ function Providers() {
   );
 }
 
-function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) => void }) {
+function Settings({ mode, onMode }: { mode: Mode; onMode: (m: Mode) => void }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <Card>
+        <CardHeader>
+          <CardTitle>Mode</CardTitle>
+          <CardDescription>
+            Simple shows documents and chat only. Advanced adds terminal sessions with Claude Code or Codex CLI and developer details.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div role="radiogroup" aria-label="Mode" className="flex gap-2">
+            {(["simple", "advanced"] as const).map((m) => (
+              <Button key={m} role="radio" aria-checked={mode === m} variant={mode === m ? "default" : "outline"} onClick={() => onMode(m)}>
+                {m === "simple" ? "Simple" : "Advanced"}
+              </Button>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
+      <ApiKeyCard guide={mode === "simple"} />
+      <p className="text-sm text-muted-foreground">Theme can be toggled from the sidebar.</p>
+    </div>
+  );
+}
+
+function Workspaces({ simple, onStartSession }: { simple: boolean; onStartSession: (workspaceId: string) => void }) {
   const [items, setItems] = useState<Workspace[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -196,7 +242,9 @@ function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) 
         <CardHeader>
           <CardTitle>New workspace</CardTitle>
           <CardDescription>
-            Orkivo stores only metadata. Choosing a folder does not sandbox agents, and removing a workspace never deletes files.
+            {simple
+              ? "A workspace groups your conversations, for example one per project. Removing it never deletes your files."
+              : "Orkivo stores only metadata. Choosing a folder does not sandbox agents, and removing a workspace never deletes files."}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -205,7 +253,7 @@ function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) 
               Name
               <Input aria-label="Workspace name" placeholder="My project" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
-            <div className="flex flex-col gap-1 text-sm font-medium">
+            {!simple && <div className="flex flex-col gap-1 text-sm font-medium">
               <label htmlFor="ws-folder">Folder (optional, needed for terminal sessions)</label>
               <div className="flex gap-2">
                 <Input id="ws-folder" aria-label="Folder path" placeholder="/absolute/folder/path" value={rootPath} onChange={(e) => setRootPath(e.target.value)} />
@@ -213,7 +261,7 @@ function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) 
                   <FolderOpen /> Choose folder…
                 </Button>
               </div>
-            </div>
+            </div>}
             <div className="sm:col-span-2">
               <Button type="submit">Create</Button>
             </div>
@@ -228,14 +276,14 @@ function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) 
             <Folder aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
               <div className="font-medium">{w.name}</div>
-              <div className="truncate text-xs text-muted-foreground">{w.rootPath ?? "No folder"}</div>
-              {!w.rootPath && (
+              {!simple && <div className="truncate text-xs text-muted-foreground">{w.rootPath ?? "No folder"}</div>}
+              {!simple && !w.rootPath && (
                 <div className="text-xs text-muted-foreground">
                   Terminal sessions need a folder. Create a workspace with a folder above (Choose folder…) to start one.
                 </div>
               )}
             </div>
-            {w.rootPath && (
+            {!simple && w.rootPath && (
               // Opens Sessions with this workspace preselected; it does not launch anything by itself.
               <Button size="sm" onClick={() => onStartSession(w.id)}>
                 <Play /> Start session
@@ -285,7 +333,7 @@ function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
       <AlertDialog.Trigger render={<Button variant="destructive" size="sm" />}>Remove</AlertDialog.Trigger>
       <AlertDialogContent
         title={`Remove “${w.name}”?`}
-        description={`Its session history is removed from Orkivo. Files${w.rootPath ? ` in ${w.rootPath}` : ""} are not touched.`}
+        description={`Its conversations and session history are removed from Orkivo. Files${w.rootPath ? ` in ${w.rootPath}` : ""} are not touched.`}
       >
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
@@ -294,47 +342,5 @@ function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
         </div>
       </AlertDialogContent>
     </AlertDialog.Root>
-  );
-}
-
-/** Write-only: the key goes to the OS credential store and is never read back into the UI. */
-function ApiKeyCard() {
-  const [has, setHas] = useState<boolean | null>(null);
-  const [key, setKey] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => void api.hasApiKey().then(setHas, (e) => setError(errorMessage(e))), []);
-  const save = (e: FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    api.setApiKey(key).then(() => (setKey(""), setHas(true)), (e) => setError(errorMessage(e)));
-  };
-  const remove = () => api.deleteApiKey().then(() => setHas(false), (e) => setError(errorMessage(e)));
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <KeyRound aria-hidden className="size-4" /> Anthropic API
-          {has && <Badge variant="secondary">Key saved</Badge>}
-        </CardTitle>
-        <CardDescription>
-          Used by Chat. Your own key, billed to your Anthropic account. It is kept in the operating system's credential store, never in Orkivo's files, and cannot be shown again.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-2 text-sm">
-        <form onSubmit={save} className="flex gap-2">
-          <Input
-            type="password"
-            autoComplete="off"
-            aria-label="Anthropic API key"
-            placeholder={has ? "Replace the saved key" : "Paste your API key"}
-            value={key}
-            onChange={(e) => setKey(e.target.value)}
-          />
-          <Button type="submit" disabled={!key.trim()}>Save</Button>
-          {has && <Button type="button" variant="outline" onClick={remove}>Remove</Button>}
-        </form>
-        {error && <p role="alert" className="text-destructive">{error}</p>}
-      </CardContent>
-    </Card>
   );
 }

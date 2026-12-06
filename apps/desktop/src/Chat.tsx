@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Tabs } from "@base-ui/react/tabs";
-import { AlertTriangle, Ban, CircleCheck, FileText, History, Loader2, MessageSquare, Paperclip, Plus, Square, X } from "lucide-react";
+import { AlertTriangle, Ban, CircleCheck, Download, FileText, History, Loader2, MessageSquare, Paperclip, Plus, Square, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { ApiKeyCard } from "@/ApiKey";
 import {
   api,
-  errorMessage,
+  friendlyError,
+  providerHint,
   type AttachmentPreview,
   type ChatMessage,
   type Conversation,
   type MessageState,
+  type Profile,
   type Workspace,
 } from "@/ipc";
 
@@ -29,7 +32,7 @@ const tabClass = "flex items-center gap-2 border-b-2 border-transparent px-3 py-
 const kib = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KiB`);
 
 /** Always mounted so a streaming reply and the open conversation survive navigation. */
-export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s: "Overview") => void }) {
+export function Chat({ visible, simple = false }: { visible: boolean; simple?: boolean }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -42,6 +45,11 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
   const [review, setReview] = useState<Review | null>(null);
   const [running, setRunning] = useState(false);
   const [hasKey, setHasKey] = useState<boolean | null>(null);
+  // First-run key card: stays open (showing the check result) until a conversation is opened.
+  const [onboarding, setOnboarding] = useState(false);
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profileId, setProfileId] = useState("summarize");
+  const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const bottom = useRef<HTMLDivElement>(null);
 
@@ -51,8 +59,12 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
     api.listWorkspaces().then((w) => {
       setWorkspaces(w);
       setWorkspaceId((id) => (w.some((x) => x.id === id) ? id : (w[0]?.id ?? "")));
-    }, (e) => setError(errorMessage(e)));
-    api.hasApiKey().then(setHasKey, (e) => (setHasKey(false), setError(errorMessage(e))));
+    }, (e) => setError(friendlyError(e)));
+    api.hasApiKey().then((has) => {
+      setHasKey(has);
+      if (!has) setOnboarding(true);
+    }, (e) => (setHasKey(false), setError(friendlyError(e))));
+    api.listProfiles().then(setProfiles, (e) => setError(friendlyError(e)));
   }, [visible]);
 
   useEffect(() => {
@@ -60,7 +72,7 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
     let current = true;
     api.listConversations(workspaceId).then(
       (items) => { if (current) setConversations(items); },
-      (error) => { if (current) setError(errorMessage(error)); },
+      (error) => { if (current) setError(friendlyError(error)); },
     );
     return () => { current = false; };
   }, [workspaceId]);
@@ -72,9 +84,10 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
       setActive(d.conversation);
       setMessages(d.messages);
       setError(null);
-    }, (e) => setError(errorMessage(e)));
+    }, (e) => setError(friendlyError(e)));
 
   const clearDraft = () => {
+    setSaved(null);
     setText("");
     setAttached(null);
     setReview(null);
@@ -90,11 +103,12 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
     try {
       const data = await api.getConversation(c.id);
       clearDraft();
+      setOnboarding(false);
       setActive(data.conversation);
       setMessages(data.messages);
       setView("chat");
     } catch (error) {
-      setError(errorMessage(error));
+      setError(friendlyError(error));
     } finally {
       setOpening(false);
     }
@@ -104,14 +118,15 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
     setOpening(true);
     setError(null);
     try {
-      const c = await api.createConversation(workspaceId);
+      const c = await api.createConversation(workspaceId, profileId || null);
       clearDraft();
+      setOnboarding(false);
       setConversations((all) => [c, ...all]);
       setActive(c);
       setMessages([]);
       setView("chat");
     } catch (error) {
-      setError(errorMessage(error));
+      setError(friendlyError(error));
     } finally {
       setOpening(false);
     }
@@ -123,21 +138,44 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
       const path = await api.pickAttachment();
       if (path) setReview({ preview: await api.previewAttachment(path), reapproveId: null });
     } catch (e) {
-      setError(errorMessage(e));
+      setError(friendlyError(e));
     }
   };
 
   const reviewAgain = (id: string, path: string) =>
-    api.previewAttachment(path).then((preview) => setReview({ preview, reapproveId: id }), (e) => setError(errorMessage(e)));
+    api.previewAttachment(path).then((preview) => setReview({ preview, reapproveId: id }), (e) => setError(friendlyError(e)));
+
+  // A missing file: the user picks it again (possibly from a new place) and approves it.
+  const selectAgain = async (id: string) => {
+    setError(null);
+    try {
+      const path = await api.pickAttachment();
+      if (path) setReview({ preview: await api.previewAttachment(path), reapproveId: id });
+    } catch (e) {
+      setError(friendlyError(e));
+    }
+  };
+
+  const save = async (messageId: string | null) => {
+    if (!active) return;
+    setError(null);
+    setSaved(null);
+    try {
+      const path = await api.saveMarkdown(active.id, messageId);
+      if (path) setSaved(`Saved to ${path}`);
+    } catch (e) {
+      setError(friendlyError(e));
+    }
+  };
 
   const approve = async () => {
     if (!review || !active) return;
     if (review.reapproveId) {
       try {
-        await api.reapproveAttachment(review.reapproveId, review.preview.sha256);
+        await api.reapproveAttachment(review.reapproveId, review.preview.path, review.preview.sha256);
         await open(active);
       } catch (e) {
-        setError(errorMessage(e));
+        setError(friendlyError(e));
       }
     } else {
       setAttached(review.preview);
@@ -172,13 +210,13 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
       // A blocked send (e.g. a changed file) stored nothing; reload to show attachment status,
       // then show why (reloading clears the previous error).
       await open(active);
-      setError(errorMessage(err));
+      setError(friendlyError(err));
     } finally {
       setRunning(false);
     }
   };
 
-  const stop = () => active && api.cancelTurn(active.id).catch((e) => setError(errorMessage(e)));
+  const stop = () => active && api.cancelTurn(active.id).catch((e) => setError(friendlyError(e)));
 
   // State lives in this always-mounted component; the DOM is kept only while shown or streaming.
   if (!visible && !running) return null;
@@ -210,18 +248,36 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
                 {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
               </select>
             </label>
+            {profiles.length > 0 && (
+              <label className="flex items-center gap-2 text-sm">
+                Agent
+                <select
+                  aria-describedby="agent-help"
+                  className="h-8 max-w-48 border border-input bg-background px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                  value={profileId}
+                  disabled={running || opening}
+                  onChange={(event) => setProfileId(event.target.value)}
+                >
+                  {profiles.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+            )}
             <Button disabled={!workspaceId || running || opening} onClick={create}>
               <Plus aria-hidden /> New conversation
             </Button>
           </div>
         </div>
+        {profiles.length > 0 && (
+          <p id="agent-help" className="mt-2 text-xs text-muted-foreground">
+            New conversations use the agent “{profiles.find((p) => p.id === profileId)?.name}”: {profiles.find((p) => p.id === profileId)?.description}
+          </p>
+        )}
         {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+        {saved && <p role="status" className="mt-3 text-sm break-all">{saved}</p>}
         <Tabs.Panel value="chat" keepMounted className="flex min-h-0 flex-1 flex-col gap-3 pt-3 data-hidden:hidden">
-          {hasKey === false && (
-            <p className="rounded-md border border-warning/60 p-3 text-sm">
-              Add your Anthropic API key first.{" "}
-              <Button variant="link" className="h-auto p-0" onClick={() => onNavigate("Overview")}>Open Overview</Button>
-            </p>
+          {onboarding && <ApiKeyCard guide={simple} onSaved={() => setHasKey(true)} />}
+          {workspaces.length === 0 && (
+            <p className="text-sm text-muted-foreground">Create a workspace first, on the Workspaces page.</p>
           )}
           {!active ? (
             <div className="grid min-h-52 flex-1 place-content-center gap-2 border-2 bg-card p-4 text-center">
@@ -231,9 +287,18 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
             </div>
           ) : (
             <>
-              <p className="text-xs text-muted-foreground">Anthropic API · {active.model} · history is stored only on this computer</p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span>
+                  {profiles.find((p) => p.id === active.profile)?.name ?? "No agent"} · {simple ? "Claude" : `Anthropic API · ${active.model}`} · history is stored only on this computer
+                </span>
+                <Button variant="outline" size="sm" className="ml-auto" disabled={running || opening || !messages.length} onClick={() => save(null)}>
+                  <Download aria-hidden /> Save conversation as Markdown
+                </Button>
+              </div>
               <ol aria-live="polite" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto">
-                {messages.map((m) => <Message key={m.id} m={m} model={active.model} onReview={reviewAgain} running={running || opening} />)}
+                {messages.map((m) => (
+                  <Message key={m.id} m={m} model={active.model} onReview={reviewAgain} onSelectAgain={selectAgain} onSave={save} running={running || opening} />
+                ))}
                 <div ref={bottom} />
               </ol>
               <form onSubmit={send} className="flex flex-col gap-2 border-t-2 border-border pt-3">
@@ -323,10 +388,12 @@ export function Chat({ visible, onNavigate }: { visible: boolean; onNavigate: (s
   );
 }
 
-function Message({ m, model, onReview, running }: {
+function Message({ m, model, onReview, onSelectAgain, onSave, running }: {
   m: ChatMessage;
   model: string;
   onReview: (id: string, path: string) => void;
+  onSelectAgain: (id: string) => void;
+  onSave: (messageId: string) => void;
   running: boolean;
 }) {
   const badge = STATE_LABEL[m.state];
@@ -346,7 +413,9 @@ function Message({ m, model, onReview, running }: {
           ) : (
             <>
               <Badge variant="outline"><AlertTriangle aria-hidden /> {a.status === "missing" ? "File missing" : "File changed"}</Badge>
-              {a.status === "missing" && <span className="text-xs text-muted-foreground">Start a new conversation to continue.</span>}
+              {a.status === "missing" && (
+                <Button variant="outline" size="sm" disabled={running} onClick={() => onSelectAgain(a.id)}>Select the file again</Button>
+              )}
               {a.status === "changed" && (
                 <Button variant="outline" size="sm" disabled={running} onClick={() => onReview(a.id, a.path)}>Review again</Button>
               )}
@@ -360,7 +429,12 @@ function Message({ m, model, onReview, running }: {
         // Model output is untrusted: rendered as plain text, never as HTML.
         <p className="text-sm whitespace-pre-wrap break-words">{m.text}</p>
       )}
-      {m.error && <p className="mt-1 text-sm text-destructive">{m.error}</p>}
+      {m.error && <p className="mt-1 text-sm text-destructive">{m.state === "FAILED" ? providerHint(m.error) : m.error}</p>}
+      {m.role === "assistant" && (m.state === "COMPLETE" || m.state === "CANCELLED") && m.text && (
+        <Button variant="ghost" size="sm" className="mt-1" disabled={running} onClick={() => onSave(m.id)}>
+          <Download aria-hidden /> Save as Markdown
+        </Button>
+      )}
     </li>
   );
 }

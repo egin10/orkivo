@@ -121,6 +121,15 @@ export interface Conversation {
   title: string;
   createdAt: string;
   updatedAt: string;
+  /** Built-in agent profile id; null for conversations without one. */
+  profile: string | null;
+}
+
+/** A built-in agent profile. Its system prompt stays in the Rust core. */
+export interface Profile {
+  id: string;
+  name: string;
+  description: string;
 }
 
 export interface ConversationDetail {
@@ -146,6 +155,38 @@ export const isIpcError = (e: unknown): e is IpcError =>
   typeof e === "object" && e !== null && "code" in e && "message" in e;
 
 export const errorMessage = (e: unknown) => (isIpcError(e) ? e.message : String(e));
+
+/** Provider failures in plain language, each with one next step. */
+export function providerHint(message: string): string {
+  if (/\b401\b|authentication_error/.test(message))
+    return "Anthropic did not accept the API key. Check it in Settings, or create a new key in the Anthropic Console.";
+  if (/\b403\b|permission_error/.test(message))
+    return "This API key is not allowed to use this model. Check the key's workspace in the Anthropic Console.";
+  if (/\b429\b|rate_limit_error/.test(message))
+    return "Too many requests, or the account's limit was reached. Wait a minute, or check your plan and credit in the Anthropic Console.";
+  if (/\b529\b|overloaded_error|\b5\d\d\b|api_error/.test(message))
+    return "Anthropic is busy or having a problem right now. Try again in a minute.";
+  if (/network error/.test(message)) return "Could not reach Anthropic. Check your internet connection and try again.";
+  if (/ended before it was complete/.test(message)) return "The connection dropped before the reply finished. Send the message again.";
+  return `Anthropic returned an error: ${message}`;
+}
+
+/** Error text for people who do not use a terminal. */
+export function friendlyError(e: unknown): string {
+  if (!isIpcError(e)) return String(e);
+  switch (e.code) {
+    case "NO_API_KEY":
+      return "Add your Anthropic API key in Settings to continue.";
+    case "CREDENTIAL_STORE_UNAVAILABLE":
+      return "Your computer's password store is not available, so the key cannot be saved or read. Unlock or set up the system keyring, then try again.";
+    case "BUSY":
+      return "A reply is still being written in this conversation. Wait for it, or press Stop.";
+    case "PROVIDER_ERROR":
+      return providerHint(e.message);
+    default:
+      return e.message;
+  }
+}
 
 /** Output frames are `[seq: u64 LE][bytes]`; everything else is a JSON event. */
 function sessionChannel(onOutput: (seq: number, data: Uint8Array) => void, onEvent: (e: SessionEvent) => void) {
@@ -205,12 +246,21 @@ export const api = {
   setApiKey: (key: string) => invoke<void>("set_api_key", { key }),
   hasApiKey: () => invoke<boolean>("has_api_key"),
   deleteApiKey: () => invoke<void>("delete_api_key"),
+  /** Checks the saved key without running the model (lists models). */
+  checkApiKey: () => invoke<void>("check_api_key"),
+  listProfiles: () => invoke<Profile[]>("list_profiles"),
+  /** Opens the native save dialog; resolves with the saved path, or null if cancelled. */
+  saveMarkdown: (conversationId: string, messageId: string | null) =>
+    invoke<string | null>("save_markdown", { conversationId, messageId }),
   listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
-  createConversation: (workspaceId: string) => invoke<Conversation>("create_conversation", { workspaceId }),
+  createConversation: (workspaceId: string, profile: string | null) =>
+    invoke<Conversation>("create_conversation", { workspaceId, profile }),
   getConversation: (id: string) => invoke<ConversationDetail>("get_conversation", { id }),
   pickAttachment: () => invoke<string | null>("pick_attachment"),
   previewAttachment: (path: string) => invoke<AttachmentPreview>("preview_attachment", { path }),
-  reapproveAttachment: (id: string, sha256: string) => invoke<void>("reapprove_attachment", { id, sha256 }),
+  /** Approves the file again: its new content, or a file selected again at `path`. */
+  reapproveAttachment: (id: string, path: string, sha256: string) =>
+    invoke<void>("reapprove_attachment", { id, path, sha256 }),
   /** Resolves with the final assistant message once the turn ends (complete, cancelled, failed or refused). */
   sendMessage: (
     conversationId: string,

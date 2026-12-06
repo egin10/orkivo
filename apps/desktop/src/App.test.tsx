@@ -45,6 +45,8 @@ beforeEach(() => {
   sessions = [];
   startError = null;
   written.length = 0;
+  // Existing tests cover Advanced Mode; Simple Mode (the first-run default) has its own test.
+  localStorage.setItem("mode", "advanced");
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     switch (cmd) {
@@ -88,13 +90,49 @@ beforeEach(() => {
       case "has_api_key":
         return calls.some((c) => c.cmd === "set_api_key");
       case "set_api_key":
+      case "check_api_key":
         return null;
+      case "list_profiles":
+        return [];
+      case "list_conversations":
+        return [];
     }
   });
 });
 afterEach(() => {
   cleanup();
   clearMocks();
+  localStorage.clear();
+});
+
+test("first run opens Simple Mode: documents only, no terminal or folder wording, switchable", async () => {
+  localStorage.removeItem("mode");
+  const user = userEvent.setup();
+  render(<App />);
+  const nav = screen.getByRole("navigation", { name: "Main" });
+  const items = [...nav.querySelectorAll("button")].map((b) => b.textContent);
+  expect(items.slice(0, 3)).toEqual(["Documents", "Workspaces", "Settings"]);
+  expect(screen.getByRole("button", { name: "Documents" })).toHaveAttribute("aria-current", "page");
+  expect(await screen.findByText(/console\.anthropic\.com/)).toBeInTheDocument();
+  expect(document.body.textContent?.match(/.{30}\b(terminal|CLI|Git|PATH)\b.{30}/i)?.[0]).toBeUndefined();
+
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  expect(screen.queryByLabelText("Folder path")).toBeNull();
+  expect(document.body.textContent?.match(/.{30}\b(terminal|folder|sandbox)\b.{30}/i)?.[0]).toBeUndefined();
+
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(screen.getByRole("radio", { name: "Advanced" }));
+  expect(screen.getByRole("button", { name: "Sessions" })).toBeInTheDocument();
+  expect(localStorage.getItem("mode")).toBe("advanced");
+});
+
+test("saving a key checks it without inference and reports the result in plain language", async () => {
+  render(<App />);
+  await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-test");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/The key works/)).toBeInTheDocument();
+  expect(calls.map((c) => c.cmd)).toContain("check_api_key");
+  expect(calls.map((c) => c.cmd)).not.toContain("send_message");
 });
 
 test("API key is write-only: saved to the credential store, cleared from the form, never shown", async () => {
