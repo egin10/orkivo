@@ -1,9 +1,9 @@
 # Orkivo — Phase 03 Report: Structured Agent and Chat Engine
 
-Date: 2026-12-06 · Base: `8971e4f` · Candidate: uncommitted working tree · Environment: CachyOS Linux 7.3.6 x86_64, KDE (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
+Date: 2026-12-06 · Base: `8971e4f` · Commits: `e0761b5`, `e5cdaa5` (Codex: Terminal/Chat and History tabs) · Environment: CachyOS Linux 7.3.6 x86_64, KDE (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
 Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan and decisions: docs/PHASE_03_PLAN.md (all recommendations approved). Design: ADR 0007.
 
-**Status: CLOSED (human decision, 2026-12-06)**, with the real-API UAT waived: the pilot has no Anthropic API key. Candidate not yet committed; CI not yet run.
+**Status: CLOSED (human decision, 2026-12-06)**, with the real-API UAT waived: the pilot has no Anthropic API key. Committed and pushed; CI run 47597564242 passed on all three platforms.
 
 ## 1. Summary
 - **P3-01 Dependencies.**
@@ -59,7 +59,7 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | `npm run build` | PASS (existing warning: JS chunk > 500 kB) |
 | `git diff --check` | PASS |
 | `cargo audit` | PASS (0 vulnerabilities, 4 unmaintained warnings) |
-| CI (GitHub Actions) | NOT RUN (needs approval) |
+| CI (GitHub Actions) run 47597564242 on `e5cdaa5`, `platforms: all` | PASS (ubuntu-24.04, macos-15, windows-2025) |
 
 The Rust tests use a loopback fake server only. They cover:
 - split chunks, CRLF, `ping`, `error` events and mid-stream disconnects;
@@ -106,7 +106,7 @@ Notes:
 | F1 | Medium | Codex app-server outlives Stop | Open (§6) |
 | F2 | Low | A crash mid-stream loses the partial reply text | Accepted (`shortcut:`) |
 | F3 | Low | A conversation with a missing attachment cannot continue | Accepted (UI explains it) |
-| F4 | Low | `aws-lc-sys` (C build) not yet verified on Windows and macOS CI | Open: CI pending approval |
+| F4 | Low | `aws-lc-sys` (C build) not yet verified on Windows and macOS CI | Resolved: CI run 47597564242 built on all three platforms |
 | F5 | Low | JS bundle > 500 kB | Carried over |
 
 No critical or high findings.
@@ -127,4 +127,4 @@ No critical or high findings.
 - Multiple Claude Code accounts in Sessions through a `CLAUDE_CONFIG_DIR` per profile.
 - Console sign-in (`ant auth login`) as an alternative to pasting a key; this needs an ADR and explicit permission to read another tool's credential.
 
-**Next (needs approval):** one commit (without an AI trailer), one push, and `workflow_dispatch` with `platforms: all`. The CI run also checks F4. Phase 04 needs separate approval.
+**Next:** Phase 04 needs separate approval.

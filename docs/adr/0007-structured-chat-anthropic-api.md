@@ -50,6 +50,6 @@ Phase 03 needs one official structured integration using an API key the pilot ow
 - `Cargo.lock` gains 76 crate names, all target platforms counted: rustls, aws-lc-rs/aws-lc-sys, zbus/secret-service with their async stack, and the macOS/Windows keyring backends. `quinn` appears in the lockfile only as an optional reqwest dependency and is not built.
   - `cargo audit`: no vulnerabilities, 4 "unmaintained" warnings (`chrono`, `zbus_names`, `zvariant`, `zvariant_derive`).
   - Nothing was removed or downgraded.
-- `aws-lc-sys` compiles C code. It built on Linux without cmake. Windows and macOS CI have not run yet.
+- `aws-lc-sys` compiles C code. It built on Linux without cmake, and on Windows and macOS in CI run 47597564242.
 - A crash mid-stream leaves the reply empty and INTERRUPTED, because partial text is persisted only when the turn ends (`shortcut:`-level limit, see the report).
 - A conversation whose attachment file is missing cannot continue; the UI says to start a new conversation.
