@@ -298,14 +298,15 @@ impl Supervisor {
     }
 
     /// Re-attaches a new sink (e.g. after a UI reload). Returns the bounded scrollback and
-    /// resets the ack window, since the previous consumer is gone.
-    pub fn attach(&self, id: &str, sink: Sink) -> Result<Vec<u8>> {
+    /// resets the ack window, since the previous consumer is gone. Also returns the byte
+    /// offset (`sent`) the new consumer must add to its cumulative acks.
+    pub fn attach(&self, id: &str, sink: Sink) -> Result<(u64, Vec<u8>)> {
         let s = self.get(id)?;
         let mut f = s.flow.lock().unwrap();
         f.sink = sink;
         f.acked = f.sent;
         s.flow_cv.notify_all();
-        Ok(f.scrollback.iter().copied().collect())
+        Ok((f.sent, f.scrollback.iter().copied().collect()))
     }
 
     /// Requests a stop: SIGTERM to the process group, then SIGKILL after `stop_grace`.
@@ -794,8 +795,9 @@ mod tests {
             .await;
 
         let ev_new = Events::default();
-        let back = e.sup.attach(&s1.id, ev_new.sink()).unwrap();
+        let (sent, back) = e.sup.attach(&s1.id, ev_new.sink()).unwrap();
         assert!(String::from_utf8_lossy(&back).contains("ready"));
+        assert!(sent >= back.len() as u64);
 
         let sup = e.sup.clone();
         let pending = tokio::task::spawn_blocking(move || sup.shutdown(Duration::from_secs(3)))

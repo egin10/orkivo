@@ -1,19 +1,50 @@
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import App from "./App";
-import type { ConnectionProfile, Workspace } from "./ipc";
+import type { ConnectionProfile, SessionRecord, Workspace } from "./ipc";
+
+// xterm needs a real browser; a fake records what the UI writes to the terminal.
+const written: string[] = [];
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    rows = 24;
+    cols = 80;
+    loadAddon() {}
+    open() {}
+    write(d: string | Uint8Array, cb?: () => void) {
+      written.push(typeof d === "string" ? d : new TextDecoder().decode(d));
+      cb?.();
+    }
+    reset() {}
+    focus() {}
+    dispose() {}
+    onData = () => ({ dispose() {} });
+    onResize = () => ({ dispose() {} });
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 
 let workspaces: Workspace[];
 let profiles: ConnectionProfile[];
 const caps = { ptyLaunch: "supported", structuredChat: "unknown", resume: "unknown", usage: "unknown", multipleProfiles: "unknown" };
 let calls: { cmd: string; args: unknown }[];
+let sessions: SessionRecord[];
+let startError: unknown;
+const profile = { id: "p1", providerKind: "claudeCode", label: "Claude Code", executablePath: "/real/claude", createdAt: "", updatedAt: "" } as ConnectionProfile;
+const folderWs = { id: "w1", name: "Repo", rootPath: "/src/repo", category: null, createdAt: "", updatedAt: "" };
+const rec = (id: string, state: SessionRecord["state"], exitCode: number | null = null): SessionRecord => ({
+  id, workspaceId: "w1", connectionProfileId: "p1", state, startedAt: "2026-12-06T10:00:00.000Z", endedAt: null, exitCode,
+});
 
 beforeEach(() => {
   workspaces = [];
   profiles = [];
   calls = [];
+  sessions = [];
+  startError = null;
+  written.length = 0;
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     switch (cmd) {
@@ -24,11 +55,28 @@ beforeEach(() => {
         ];
       case "list_connection_profiles":
         return profiles;
-      case "confirm_executable": {
-        const p = { id: "p1", providerKind: "claudeCode", label: "Claude Code", executablePath: "/real/claude", createdAt: "", updatedAt: "" } as ConnectionProfile;
-        profiles = [p];
-        return p;
+      case "confirm_executable":
+        profiles = [profile];
+        return profile;
+      case "list_sessions":
+        return sessions;
+      case "attach_session": {
+        const buf = new Uint8Array(8 + 5);
+        new DataView(buf.buffer).setBigUint64(0, 100n, true);
+        buf.set(new TextEncoder().encode("hello"), 8);
+        return buf.buffer;
       }
+      case "start_session":
+        if (startError) throw startError;
+        return rec("s9", "RUNNING");
+      case "rename_workspace": {
+        const { id, name } = args as { id: string; name: string };
+        workspaces = workspaces.map((w) => (w.id === id ? { ...w, name } : w));
+        return null;
+      }
+      case "delete_workspace":
+        workspaces = workspaces.filter((w) => w.id !== (args as { id: string }).id);
+        return null;
       case "list_workspaces":
         return workspaces;
       case "create_workspace": {
@@ -99,4 +147,184 @@ test("planned sections show honest empty states", async () => {
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Usage" }));
   expect(screen.getByText(/No data is shown until a supported source exists/)).toBeInTheDocument();
+});
+
+test("rename and remove use inline controls; removal states that files are kept", async () => {
+  workspaces = [{ ...folderWs }];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  await user.click(await screen.findByRole("button", { name: "Rename" }));
+  await user.clear(screen.getByLabelText("New name"));
+  await user.type(screen.getByLabelText("New name"), "Repo 2");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Repo 2")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "Remove" }));
+  expect(screen.getByRole("alertdialog")).toHaveTextContent("Files in /src/repo are not touched.");
+  expect(calls.some((c) => c.cmd === "delete_workspace")).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Remove workspace" }));
+  expect(await screen.findByText(/No workspaces yet/)).toBeInTheDocument();
+});
+
+test("sessions page re-attaches to a live session and shows history", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  sessions = [rec("s2", "RUNNING"), rec("s1", "INTERRUPTED", null), rec("s0", "EXITED", 0)];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  expect(await screen.findByText("Running (re-attached)")).toBeInTheDocument();
+  expect(written).toContain("hello");
+  expect(calls.find((c) => c.cmd === "attach_session")?.args).toMatchObject({ id: "s2" });
+  expect(screen.getByText("Interrupted (app closed unexpectedly)")).toBeInTheDocument();
+  expect(screen.getAllByText("Repo").length).toBeGreaterThan(0);
+  // Active choice is full-contrast text while running, not disabled selects.
+  expect(screen.getByText("Claude Code · Repo")).toBeInTheDocument();
+  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(screen.getByRole("button", { name: /Stop/ })).toBeEnabled();
+  // The running session stays visible from other pages and links back to Sessions.
+  await user.click(screen.getByRole("button", { name: "Overview" }));
+  const indicator = screen.getByRole("button", { name: "Running · Claude Code · Repo" });
+  await user.click(indicator);
+  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
+});
+
+test("changed executable on start offers re-confirmation", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  startError = { code: "EXECUTABLE_CHANGED", message: "executable changed since it was confirmed; confirm it again" };
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  const startBtn = await screen.findByRole("button", { name: "Start session" });
+  await vi.waitFor(() => expect(startBtn).toBeEnabled());
+  await user.click(startBtn);
+  expect(await screen.findByText(/Failed: executable changed/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Re-confirm executable" }));
+  expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
+  expect(calls.filter((c) => c.cmd === "confirm_executable")).toHaveLength(1);
+});
+
+test("provider update on PATH is surfaced and can be adopted", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [{ ...profile, executablePath: "/v/1", pathNow: "/v/2" }];
+  const user = userEvent.setup();
+  render(<App />);
+  expect(await screen.findByText(/PATH now resolves to \/v\/2 \(likely an update\). Re-confirm/)).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await user.click(await screen.findByRole("button", { name: "Use new version" }));
+  expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Use new version" })).toBeNull();
+});
+
+test("rename dialog is keyboard usable and returns focus to its trigger", async () => {
+  workspaces = [{ ...folderWs }];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  const trigger = await screen.findByRole("button", { name: "Rename" });
+  await user.click(trigger);
+  const dialog = await screen.findByRole("dialog", { name: "Rename workspace" });
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await vi.waitFor(() => expect(trigger).toHaveFocus());
+
+  trigger.focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("dialog", { name: "Rename workspace" })).toBeInTheDocument();
+  expect(dialog).not.toBeInTheDocument();
+  const input = screen.getByLabelText("New name");
+  await user.click(input);
+  await user.clear(input);
+  await user.keyboard("Keyboard{Enter}");
+  expect(await screen.findByText("Keyboard")).toBeInTheDocument();
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus());
+});
+
+test("sessions page shows the selection before start and state as text", async () => {
+  workspaces = [{ ...folderWs }];
+  profiles = [profile];
+  sessions = [rec("s0", "FAILED")];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent(
+    "Will start Claude Code in Repo.",
+  );
+  expect(screen.getByText("Folder: /src/repo")).toBeInTheDocument();
+  expect(screen.getByText("Executable: /real/claude")).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Claude Code" })).toBeInTheDocument();
+  expect(screen.getByText("Failed")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
+});
+
+const ws2 = { id: "w2", name: "Other", rootPath: "/src/other", category: null, createdAt: "", updatedAt: "" };
+
+test("Start session on a workspace preselects it in Sessions without launching", async () => {
+  workspaces = [{ ...folderWs }, { ...ws2 }, { id: "w3", name: "Notes", rootPath: null, category: null, createdAt: "", updatedAt: "" }];
+  profiles = [profile];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  await screen.findByText("/src/other");
+  // Only workspaces with a folder get the action; the one without explains how to add a folder.
+  expect(screen.getAllByRole("button", { name: "Start session" })).toHaveLength(2);
+  expect(screen.getByText(/Terminal sessions need a folder/)).toBeInTheDocument();
+
+  await user.click(screen.getAllByRole("button", { name: "Start session" })[1]);
+  expect(screen.getByRole("button", { name: "Sessions" })).toHaveAttribute("aria-current", "page");
+  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
+  expect(screen.getByLabelText("Workspace")).toHaveValue("w2");
+  expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Start session" })).toHaveFocus());
+
+  // Leaving and returning keeps the selection.
+  await user.click(screen.getByRole("button", { name: "Overview" }));
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  await vi.waitFor(() => expect(screen.getByLabelText("Workspace")).toHaveValue("w2"));
+
+  screen.getByRole("button", { name: "Start session" }).focus();
+  await user.keyboard("{Enter}");
+  expect(calls.find((c) => c.cmd === "start_session")?.args).toMatchObject({ workspaceId: "w2", profileId: "p1" });
+  await user.click(await screen.findByRole("button", { name: /Stop/ }));
+  expect(calls.find((c) => c.cmd === "stop_session")?.args).toEqual({ id: "s9" });
+});
+
+test("unconfirmed provider links to the confirm flow and keeps the workspace choice", async () => {
+  workspaces = [{ ...folderWs }, { ...ws2 }];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  await user.click((await screen.findAllByRole("button", { name: "Start session" }))[1]);
+  expect(await screen.findByText(/No provider confirmed yet/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Start session" })).toBeDisabled();
+  // Focus goes to the first available action instead of the disabled Start button.
+  await vi.waitFor(() => expect(screen.getByRole("button", { name: "Confirm executable" })).toHaveFocus());
+
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+  await user.click(await screen.findByRole("button", { name: "Confirm executable" }));
+  await screen.findByText("Confirmed executable: /real/claude");
+  await user.click(screen.getByRole("button", { name: "Sessions" }));
+  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
+});
+
+test("a start request for another workspace never interrupts the running session", async () => {
+  workspaces = [{ ...folderWs }, { ...ws2 }];
+  profiles = [profile];
+  sessions = [rec("s2", "RUNNING")];
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Workspaces" }));
+  await user.click((await screen.findAllByRole("button", { name: "Start session" }))[1]);
+  expect(await screen.findByText(/A session is already running/)).toHaveTextContent("Stop it to start one in Other.");
+  expect(screen.getByText("Claude Code · Repo")).toBeInTheDocument();
+  expect(calls.some((c) => c.cmd === "stop_session" || c.cmd === "start_session")).toBe(false);
+
+  // Once the running session ends, the requested workspace is selected (still not launched).
+  const attach = calls.find((c) => c.cmd === "attach_session")!.args as { onEvent: { onmessage: (m: unknown) => void } };
+  attach.onEvent.onmessage({ kind: "exit", state: "EXITED", exitCode: 0, signal: null });
+  expect(await screen.findByLabelText("Selected for start")).toHaveTextContent("Will start Claude Code in Other.");
+  expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
 });

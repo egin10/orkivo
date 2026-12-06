@@ -1,11 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Moon, Sun } from "lucide-react";
+import { Folder, FolderOpen, Moon, Play, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { AlertDialog, AlertDialogContent, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
-import { SessionTerminal } from "@/Terminal";
+import { SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
 
 const SECTIONS = [
   "Overview",
@@ -42,30 +43,52 @@ function useTheme() {
 export default function App() {
   const [section, setSection] = useState<Section>("Overview");
   const [dark, toggleTheme] = useTheme();
+  const [live, setLive] = useState<LiveSession | null>(null);
+  const [sessionRequest, setSessionRequest] = useState<SessionRequest | null>(null);
+  const openSession = (workspaceId: string) => {
+    setSessionRequest((r) => ({ workspaceId, n: (r?.n ?? 0) + 1 }));
+    setSection("Sessions");
+  };
   return (
     <div className="flex h-screen bg-background text-foreground">
-      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 border-r p-3">
-        <div className="mb-3 px-2 text-lg font-semibold">Orkivo</div>
+      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 border-r bg-sidebar p-3 text-sidebar-foreground">
+        <div className="mb-3 flex items-center gap-2 px-2 text-lg font-semibold">
+          <span aria-hidden className="size-2.5 rounded-full bg-brand" />
+          Orkivo
+        </div>
         {SECTIONS.map((s) => (
           <Button
             key={s}
-            variant={s === section ? "secondary" : "ghost"}
-            className="justify-start"
+            variant="ghost"
+            // Active page: tinted background, bold label and a brand bar (not colour alone).
+            className="justify-start aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold aria-[current=page]:shadow-[inset_3px_0_0_var(--brand)]"
             aria-current={s === section ? "page" : undefined}
             onClick={() => setSection(s)}
           >
             {s}
           </Button>
         ))}
+        {live && (
+          // Visible on every page: which session runs, and one click to the page with Stop.
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2 h-auto justify-start py-1.5 text-left whitespace-normal"
+            onClick={() => setSection("Sessions")}
+          >
+            <Play aria-hidden className="text-success" /> <span>Running · {live.provider} · {live.workspace}</span>
+          </Button>
+        )}
         <Button variant="ghost" className="mt-auto justify-start" onClick={toggleTheme}>
           {dark ? <Sun /> : <Moon />} {dark ? "Light mode" : "Dark mode"}
         </Button>
       </nav>
-      <main className="min-w-0 flex-1 overflow-auto p-6">
+      <main className="flex min-w-0 flex-1 flex-col overflow-auto p-6">
         <h1 className="mb-4 text-2xl font-semibold">{section}</h1>
         {section === "Overview" && <Providers />}
-        {section === "Workspaces" && <Workspaces />}
-        {section === "Sessions" && <SessionTerminal />}
+        {section === "Workspaces" && <Workspaces onStartSession={openSession} />}
+        {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
+        <SessionTerminal visible={section === "Sessions"} onLive={setLive} request={sessionRequest} onNavigate={setSection} />
         {PLANNED[section] && <Empty text={PLANNED[section]} />}
       </main>
     </div>
@@ -119,6 +142,7 @@ function Providers() {
               <CardContent className="flex flex-col gap-2 text-sm text-muted-foreground">
                 <p>Terminal launch: {p.capabilities.ptyLaunch}. Other capabilities unknown: {unknown}.</p>
                 {profile && <p className="break-all">Confirmed executable: {profile.executablePath}</p>}
+                {profile?.pathNow && <p className="break-all">PATH now resolves to {profile.pathNow} (likely an update). Re-confirm to use it.</p>}
                 <p>Sign-in happens in the provider's own CLI. Orkivo does not read credentials.</p>
                 {p.detection.status === "found" && (
                   <Button variant="outline" size="sm" className="self-start" onClick={() => confirm(p)}>
@@ -134,50 +158,131 @@ function Providers() {
   );
 }
 
-function Workspaces() {
+function Workspaces({ onStartSession }: { onStartSession: (workspaceId: string) => void }) {
   const [items, setItems] = useState<Workspace[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [rootPath, setRootPath] = useState("");
 
-  const run = (p: Promise<unknown>) =>
-    p.then(() => api.listWorkspaces()).then(setItems, (e) => setError(errorMessage(e)));
-  useEffect(() => void run(Promise.resolve()), []);
+  const reload = () => api.listWorkspaces().then(setItems, (e) => setError(errorMessage(e)));
+  useEffect(() => void reload(), []);
 
   const create = (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    run(api.createWorkspace(name, rootPath.trim() || null).then(() => (setName(""), setRootPath(""))));
+    api.createWorkspace(name, rootPath.trim() || null).then(
+      () => (setName(""), setRootPath(""), reload()),
+      (e) => setError(errorMessage(e)),
+    );
   };
-  const rename = (w: Workspace) => {
-    const next = window.prompt("New name", w.name);
-    if (next) run(api.renameWorkspace(w.id, next));
+  const pickFolder = async () => {
+    const dir = await api.pickFolder().catch((e) => (setError(errorMessage(e)), null));
+    if (dir) setRootPath(dir);
   };
 
   return (
-    <div className="flex max-w-2xl flex-col gap-4">
-      <form onSubmit={create} className="flex flex-wrap gap-2" aria-label="Create workspace">
-        <Input aria-label="Workspace name" placeholder="Name" value={name} onChange={(e) => setName(e.target.value)} className="w-40" />
-        <Input aria-label="Folder path" placeholder="/absolute/folder/path (optional)" value={rootPath} onChange={(e) => setRootPath(e.target.value)} className="flex-1" />
-        <Button type="submit">Create</Button>
-      </form>
-      <p className="text-xs text-muted-foreground">
-        Orkivo stores only metadata. Choosing a folder does not sandbox agents, and removing a workspace never deletes files.
-      </p>
+    <div className="flex max-w-3xl flex-col gap-5">
+      <Card>
+        <CardHeader>
+          <CardTitle>New workspace</CardTitle>
+          <CardDescription>
+            Orkivo stores only metadata. Choosing a folder does not sandbox agents, and removing a workspace never deletes files.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={create} className="grid gap-3 sm:grid-cols-[12rem_1fr]" aria-label="Create workspace">
+            <label className="flex flex-col gap-1 text-sm font-medium">
+              Name
+              <Input aria-label="Workspace name" placeholder="My project" value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+            <div className="flex flex-col gap-1 text-sm font-medium">
+              <label htmlFor="ws-folder">Folder (optional, needed for terminal sessions)</label>
+              <div className="flex gap-2">
+                <Input id="ws-folder" aria-label="Folder path" placeholder="/absolute/folder/path" value={rootPath} onChange={(e) => setRootPath(e.target.value)} />
+                <Button type="button" variant="outline" onClick={pickFolder}>
+                  <FolderOpen /> Choose folder…
+                </Button>
+              </div>
+            </div>
+            <div className="sm:col-span-2">
+              <Button type="submit">Create</Button>
+            </div>
+          </form>
+        </CardContent>
+      </Card>
       {error && <p role="alert" className="text-destructive">{error}</p>}
       {items?.length === 0 && <Empty text="No workspaces yet. Create one to get started." />}
-      <ul className="flex flex-col gap-2">
+      <ul className="flex flex-col gap-2" aria-label="Workspaces">
         {items?.map((w) => (
-          <li key={w.id} className="flex items-center gap-2 rounded-lg border p-3">
+          <li key={w.id} className="flex items-center gap-3 rounded-lg border bg-card p-3">
+            <Folder aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             <div className="min-w-0 flex-1">
               <div className="font-medium">{w.name}</div>
               <div className="truncate text-xs text-muted-foreground">{w.rootPath ?? "No folder"}</div>
+              {!w.rootPath && (
+                <div className="text-xs text-muted-foreground">
+                  Terminal sessions need a folder. Create a workspace with a folder above (Choose folder…) to start one.
+                </div>
+              )}
             </div>
-            <Button variant="outline" size="sm" onClick={() => rename(w)}>Rename</Button>
-            <Button variant="destructive" size="sm" onClick={() => run(api.deleteWorkspace(w.id))}>Remove</Button>
+            {w.rootPath && (
+              // Opens Sessions with this workspace preselected; it does not launch anything by itself.
+              <Button size="sm" onClick={() => onStartSession(w.id)}>
+                <Play /> Start session
+              </Button>
+            )}
+            <RenameWorkspace w={w} onDone={reload} />
+            <RemoveWorkspace w={w} onDone={reload} />
           </li>
         ))}
       </ul>
     </div>
+  );
+}
+
+function RenameWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(w.name);
+  const [error, setError] = useState<string | null>(null);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    api.renameWorkspace(w.id, name).then(() => (setOpen(false), onDone()), (e) => setError(errorMessage(e)));
+  };
+  return (
+    <Dialog.Root open={open} onOpenChange={(o) => (setOpen(o), o && (setName(w.name), setError(null)))}>
+      <Dialog.Trigger render={<Button variant="outline" size="sm" />}>Rename</Dialog.Trigger>
+      <DialogContent title="Rename workspace" description={`Current name: ${w.name}`}>
+        <form onSubmit={submit} className="flex flex-col gap-3">
+          <Input aria-label="New name" value={name} onChange={(e) => setName(e.target.value)} />
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Dialog.Close render={<Button type="button" variant="ghost" />}>Cancel</Dialog.Close>
+            <Button type="submit">Save</Button>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog.Root>
+  );
+}
+
+function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const remove = () =>
+    api.deleteWorkspace(w.id).then(() => (setOpen(false), onDone()), (e) => setError(errorMessage(e)));
+  return (
+    <AlertDialog.Root open={open} onOpenChange={(o) => (setOpen(o), setError(null))}>
+      <AlertDialog.Trigger render={<Button variant="destructive" size="sm" />}>Remove</AlertDialog.Trigger>
+      <AlertDialogContent
+        title={`Remove “${w.name}”?`}
+        description={`Its session history is removed from Orkivo. Files${w.rootPath ? ` in ${w.rootPath}` : ""} are not touched.`}
+      >
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <AlertDialog.Close render={<Button variant="ghost" />}>Cancel</AlertDialog.Close>
+          <Button variant="destructive" onClick={remove}>Remove workspace</Button>
+        </div>
+      </AlertDialogContent>
+    </AlertDialog.Root>
   );
 }

@@ -38,7 +38,8 @@ Remote Host, optional Cloud, orchestration, and a curated Hub are product hypoth
 - Local database migrations are transactional where supported; backup before destructive migration; test recovery.
 - No secrets in logs or exports. Default session metadata only; raw terminal output ephemeral and bounded.
 - Native UAT per advertised OS/architecture, including resize, cancellation, Unicode and crash recovery.
-- Proposed performance targets on reference Linux/macOS machines: cold start <= 3 s excluding provider startup; idle app memory <= 150 MiB excluding provider processes (measure full app/WebView and report methodology); these are targets, not guarantees.
+- Proposed performance targets on reference Linux/macOS machines: cold start <= 3 s excluding provider startup; these are targets, not guarantees.
+- Idle memory target (revised 2026-12-06, human decision): **Linux x86_64 release build: <= 350 MiB total idle PSS**, summed over the app and its WebView processes (WebKitWebProcess, WebKitNetworkProcess), excluding provider processes; method in docs/PHASE_02_REPORT.md §6. macOS gets its own baseline and target, measured on the Mac mini M2 when available. History: the earlier target was <= 150 MiB; Phase 00 measured 308 MiB and Phase 02 310–313 MiB, which exceeded it, mostly because of shared WebKitGTK/Mesa libraries (~156 MiB).
 
 ## Business model (hypotheses)
 Community Edition stays free and local-first. Personal Pro, Team, Enterprise, self-hosted offerings, and Hub revenue are hypotheses. AI provider costs are separate from Orkivo subscriptions. Validate willingness to pay before building billing. Distribution via GitHub releases, docs, developer communities and direct pilots. License and trademark/domain remain undecided pending review; do not publish proprietary code or assets without rights.

@@ -49,6 +49,8 @@ export interface ConnectionProfile {
   providerKind: ProviderKind;
   label: string;
   executablePath: string;
+  /** Set when PATH now resolves elsewhere (e.g. after a provider update); re-confirm to switch. */
+  pathNow?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -119,10 +121,20 @@ export const api = {
       cols,
       onEvent: sessionChannel(onOutput, onEvent),
     }),
+  /** Re-attaches to a live session; returns the ack offset and the bounded scrollback. */
+  attachSession: async (
+    id: string,
+    onOutput: (seq: number, data: Uint8Array) => void,
+    onEvent: (e: SessionEvent) => void,
+  ) => {
+    const buf = await invoke<ArrayBuffer>("attach_session", { id, onEvent: sessionChannel(onOutput, onEvent) });
+    return { sent: Number(new DataView(buf).getBigUint64(0, true)), scrollback: new Uint8Array(buf, 8) };
+  },
   writeSessionInput: (id: string, data: string) => invoke<void>("write_session_input", { id, data }),
   resizeSession: (id: string, rows: number, cols: number) =>
     invoke<void>("resize_session", { id, rows, cols }),
   ackSessionOutput: (id: string, total: number) => invoke<void>("ack_session_output", { id, total }),
   stopSession: (id: string) => invoke<void>("stop_session", { id }),
+  pickFolder: () => invoke<string | null>("pick_folder"),
   listSessions: () => invoke<SessionRecord[]>("list_sessions"),
 };

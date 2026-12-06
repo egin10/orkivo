@@ -103,9 +103,32 @@ async fn list_providers() -> R<Vec<ProviderStatus>> {
         .map_err(|_| orkivo_core::Error::Io("detection task failed".into()).into())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileView {
+    #[serde(flatten)]
+    profile: ConnectionProfile,
+    /// PATH now resolves to a different executable (typically a provider auto-update).
+    /// Launches keep using the confirmed one until the user re-confirms.
+    path_now: Option<String>,
+}
+
 #[tauri::command]
-async fn list_connection_profiles(store: State<'_, Store>) -> R<Vec<ConnectionProfile>> {
-    Ok(store.list_profiles().await?)
+async fn list_connection_profiles(store: State<'_, Store>) -> R<Vec<ProfileView>> {
+    let path = std::env::var_os("PATH");
+    Ok(store
+        .list_profiles()
+        .await?
+        .into_iter()
+        .map(|profile| {
+            let path_now = ProviderKind::parse(&profile.provider_kind)
+                .and_then(|k| provider::locate(k, path.as_deref()))
+                .and_then(|p| std::fs::canonicalize(p).ok())
+                .map(|p| p.to_string_lossy().into_owned())
+                .filter(|p| *p != profile.executable_path);
+            ProfileView { profile, path_now }
+        })
+        .collect())
 }
 
 /// The user confirms the executable found on PATH for `kind`; it must pass the trust policy.
@@ -150,7 +173,11 @@ fn attach_session(
     id: String,
     on_event: Channel<InvokeResponseBody>,
 ) -> R<Response> {
-    Ok(Response::new(sup.attach(&id, channel_sink(on_event))?))
+    // `[sent: u64 LE][scrollback]`: the UI continues its cumulative acks from `sent`.
+    let (sent, back) = sup.attach(&id, channel_sink(on_event))?;
+    let mut frame = sent.to_le_bytes().to_vec();
+    frame.extend_from_slice(&back);
+    Ok(Response::new(frame))
 }
 
 #[tauri::command]
@@ -173,6 +200,17 @@ fn stop_session(sup: State<'_, Sup>, id: String) -> R<()> {
     Ok(sup.stop(&id)?)
 }
 
+/// Native folder picker (XDG portal on Linux, NSOpenPanel on macOS). The result is only a
+/// suggestion for the form; `create_workspace` validates it like typed input.
+#[tauri::command]
+async fn pick_folder() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose workspace folder")
+        .pick_folder()
+        .await
+        .map(|f| f.path().to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 async fn list_sessions(store: State<'_, Store>) -> R<Vec<SessionRecord>> {
     Ok(store.list_sessions(100).await?)
@@ -193,7 +231,8 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         resize_session,
         ack_session_output,
         stop_session,
-        list_sessions
+        list_sessions,
+        pick_folder
     ])
 }
 
