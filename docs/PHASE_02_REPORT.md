@@ -1,6 +1,6 @@
 # Orkivo — Phase 02 Report: Workspace and Terminal (Developer Alpha)
 
-Date: 2026-12-06 · Base: `7e14dce` · Candidate: uncommitted working tree on `7e14dce` (SHA assigned at commit) · Environment: CachyOS Linux 7.3.6 x86_64, KDE Wayland (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
+Date: 2026-12-06 · Base: `7e14dce` · Candidate: `9a5b9ff` (on `7e14dce`) · Environment: CachyOS Linux 7.3.6 x86_64, KDE Wayland (UI UAT via XWayland) · Rust 1.100.1 · Node 26.14.0
 Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan and decisions: docs/PHASE_02_PLAN.md (all recommendations approved). Design: ADR 0006.
 
 ## 1. Summary
@@ -39,7 +39,7 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | Run from a selected folder | PASS (Linux) | D-Bus shows `FileChooser.OpenFile` with `directory=true`; the human confirmed picking a folder in the KDE dialog fills the path (§5c) |
 | Workspace removal preserves files | PASS | `migration_and_crud_roundtrip` (file kept), UAT: `keep.txt` intact after Remove |
 | One active profile per provider | PASS | Phase 01 schema; both providers confirmed at once |
-| CI on the candidate SHA | NOT RUN | Needs approval for commit, push and `workflow_dispatch` |
+| CI on the candidate SHA | PASS | Run 47590806861 (`platforms: all`) on `9a5b9ff`: ubuntu-24.04, macos-15 and windows-2025 all PASS |
 | Idle memory (revised target ≤ 350 MiB total PSS, Linux x86_64 release) | PASS | 310–313 MiB (§6) |
 | macOS native UAT | NOT RUN | Mac mini M2 unavailable. Announcing macOS support waits for UAT on the Mac mini M2 |
 | Windows | Deferred | PTY/process-tree cleanup and trust policy deferred; CI matrix (Linux, macOS, Windows) kept for build/test |
@@ -164,7 +164,7 @@ Workflow: Backend → Frontend → QA, performed sequentially by one agent. Plan
 | Low | Signal exits show the CLI's own code (Claude 143) or a generic code 1 (Phase 01 note) in the history Exit column | Documented |
 | Low | Scrollback replay and live output may interleave right after a reload | `shortcut:` in code; rare |
 | Low | Session history is a flat list of 100 entries, not grouped per workspace | Acceptable for alpha |
-| Info | rfd on Windows/macOS compiles only on CI | CI pending on the final SHA |
+| Info | rfd on Windows/macOS verified only by CI | CI PASS on `9a5b9ff` (run 47590806861) |
 | Info | Changing an existing workspace's folder needs a backend command; the UI suggests creating a workspace with a folder | Candidate for a later small change |
 | Info | JS bundle > 500 kB (mostly xterm) | Not addressed |
 
@@ -177,14 +177,12 @@ On 2026-12-06 the human confirmed that the manual Linux UAT and the local checks
 Keyboard focus-ring and folder-pick rows in §5b are therefore PASS by human confirmation. Screen reader testing remains NOT RUN.
 
 ## 8. Phase 02 gate status
-**Ready for CI.** Linux evidence is complete:
+**CLOSED (2026-12-06, human decision; Linux).** CI run 47590806861 PASSED on the candidate `9a5b9ff` (Linux, macOS, Windows). Linux evidence is complete:
 - Automated checks: §4.
 - Agent native UAT: §5, §5b.
 - Human UAT: §5c.
 - Memory target: PASS (§6).
 
-Remaining:
-1. Commit, push and one CI run (`platforms: all`) on the final candidate SHA, with your approval.
 
 | Item | Status |
 |---|---|
