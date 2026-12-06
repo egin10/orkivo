@@ -82,7 +82,7 @@ Note: Settings in Simple Mode contains the words "terminal" and "CLI" in the Mod
   - Totals fell from 451 MiB (5 min) to 53 MiB (65 min), but these include the double count and exclude swapped pages.
   - At 65 minutes, the correct figure (PSS + SwapPss, no double count) was 191 MiB: 77 MiB resident and 114 MiB swapped.
   - There is no sign of growth.
-- **Before the next measurement:** repeat it with the Phase 02 method (no swap pressure, or PSS + SwapPss) before quoting it against the target.
+- **Re-measured** (release build, fresh data folder, idle, 3 processes counted once, PSS + SwapPss, 4 samples over 3.5 min): **323–326 MiB, within the 350 MiB target**, with no swap, flat, and a clean stop.
 
 ## 6. Findings
 | ID | Severity | Finding | Status |
@@ -91,7 +91,7 @@ Note: Settings in Simple Mode contains the words "terminal" and "CLI" in the Mod
 | F5 | Low | JS bundle > 500 kB | Carried over |
 | F6 | Low | Unexplained app close (Phase 04) | Not reproduced in 65 min idle soak or UAT |
 | F8 | Low | Codex app-server network calls without a login | Carried over (no adapter built) |
-| F9 | Low | Soak memory figures are not comparable with the PRD target (sampler double count, zram) | New; re-measure |
+| F9 | Low | Soak memory figures were not comparable with the PRD target (sampler double count, zram) | **Resolved**: the corrected re-measurement is 323–326 MiB idle (≤ 350 MiB) |
 | F10 | Low | `.deb` not install-tested; macOS and Windows not validated | Open; Beta advertises Linux x64 only, AppImage verified |
 
 No critical or high findings.
