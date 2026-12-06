@@ -13,16 +13,13 @@ function windowLabel(minutes: number | null) {
   return `${minutes}m`;
 }
 
-export function AccountUsage({ details = false, onDetails, live, onSession }: {
-  details?: boolean;
-  onDetails?: () => void;
+export function AccountUsage({ live, onSession }: {
   live: Record<string, LiveSession>;
   onSession: (key: string) => void;
 }) {
   const [accounts, setAccounts] = useState<Account[]>();
   const [apiUsage, setApiUsage] = useState<LocalApiUsage>();
   const [listError, setListError] = useState("");
-  const [localError, setLocalError] = useState("");
   const [busy, setBusy] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -51,7 +48,7 @@ export function AccountUsage({ details = false, onDetails, live, onSession }: {
     void api.listAccounts().then((items) => { if (current) setAccounts(items); },
       (error) => { if (current) setListError(errorMessage(error)); });
     void api.localApiUsage().then((usage) => { if (current) setApiUsage(usage); },
-      (error) => { if (current) setLocalError(errorMessage(error)); });
+      () => {});
     return () => { current = false; };
   }, []);
 
@@ -69,12 +66,9 @@ export function AccountUsage({ details = false, onDetails, live, onSession }: {
   }
 
   return (
-    <section aria-label="Usage per account" className={details
-      ? "min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border bg-card p-3"
-      : "rounded-lg border bg-card p-3"}>
+    <section aria-label="Usage per account" className="rounded-lg border bg-card p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h2 className="font-heading text-sm font-semibold">Usage per account</h2>
-        {onDetails && <Button variant="ghost" size="sm" onClick={onDetails}>Usage details</Button>}
       </div>
       {!accounts && !listError && <p className="text-sm text-muted-foreground">Loading accounts…</p>}
       {listError && <p role="alert" className="text-sm text-muted-foreground">{listError}</p>}
@@ -125,17 +119,6 @@ export function AccountUsage({ details = false, onDetails, live, onSession }: {
                 </div>
               )}
               {errors[account.id] && <p role="status" className="text-xs text-muted-foreground">{errors[account.id]}</p>}
-              {details && (
-                <div className="mt-1 space-y-1 text-xs text-muted-foreground">
-                  {account.providerKind === "claudeCode" && !snapshot && <p>Limits appear automatically after a supported Claude Code session reports them.</p>}
-                  <p>Run <code>{command}</code> in this account’s terminal to see provider usage.</p>
-                  {snapshot && <>
-                    <p>Source: {account.providerKind === "codex" ? "Codex App Server" : "Claude Code status line"} · Updated {new Date(snapshot.observedAtMs).toLocaleString()}</p>
-                    {tokens !== null && <p>Lifetime tokens: {tokens.toLocaleString()}</p>}
-                    {daily.slice(-7).map((day) => <p key={day.startDate}>{day.startDate}: {day.tokens.toLocaleString()} tokens</p>)}
-                  </>}
-                </div>
-              )}
             </li>
           );
         })}
@@ -146,11 +129,9 @@ export function AccountUsage({ details = false, onDetails, live, onSession }: {
               {apiUsage.trackedReplies
                 ? `${apiUsage.inputTokens?.toLocaleString() ?? "—"} in · ${apiUsage.outputTokens?.toLocaleString() ?? "—"} out`
                 : "Usage unavailable"}
-              {details && ` · ${apiUsage.trackedReplies} of ${apiUsage.totalReplies} replies reported tokens`}
             </span>
           </li>
         )}
-        {details && localError && <li role="status" className="col-span-full py-2 text-xs text-muted-foreground">{localError}</li>}
       </ul>
     </section>
   );

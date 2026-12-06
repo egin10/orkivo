@@ -4,13 +4,14 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ProviderIcon } from "@/Agents";
 import { Chat } from "@/Chat";
-import { api } from "@/ipc";
-import { SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
+import { api, type SshHost } from "@/ipc";
+import { SessionHistory, SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
 
-type Pane = { key: string; restoreId?: string; request?: SessionRequest };
+/** `hostId`: the tab belongs to that SSH host's space; none = Local. */
+type Pane = { key: string; restoreId?: string; request?: SessionRequest; hostId?: string };
 /** Terminal tabs saved for the page's lifetime (sessionStorage survives a webview reload). */
 const TABS_KEY = "orkivo.terminalTabs";
-type SavedTabs = { selected: string; tabs: { key: string; agentId?: string }[] };
+type SavedTabs = { selected: string; tabs: { key: string; agentId?: string; hostId?: string }[] };
 function readTabs(): SavedTabs | null {
   try {
     return JSON.parse(sessionStorage.getItem(TABS_KEY) ?? "null") as SavedTabs | null;
@@ -20,8 +21,12 @@ function readTabs(): SavedTabs | null {
 }
 type Status = { label: string; busy: boolean; conversationId?: string; workspaceId?: string };
 
-export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive }: {
+export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive, space = "", hosts }: {
   kind: "terminal" | "chat";
+  /** Selected space: "" for Local, otherwise an SSH host id. Only that space's tabs are shown. */
+  space?: string;
+  /** Undefined until loaded, so saved remote tabs are not dropped early. */
+  hosts?: SshHost[];
   visible: boolean;
   request?: SessionRequest | null;
   focusKey?: { key: string } | null;
@@ -48,7 +53,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
       if (saved?.tabs.length) {
         const activeIds = new Set(active.map((record) => record.id));
         const next: Pane[] = saved.tabs.map((tab) => ({
-          key: tab.key, restoreId: tab.agentId && activeIds.has(tab.agentId) ? tab.agentId : undefined,
+          key: tab.key, hostId: tab.hostId, restoreId: tab.agentId && activeIds.has(tab.agentId) ? tab.agentId : undefined,
         }));
         for (const record of active) {
           if (!next.some((slot) => slot.restoreId === record.id)) next.push({ key: record.id, restoreId: record.id });
@@ -67,14 +72,15 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
   useEffect(() => { onLive?.(live); }, [live, onLive]);
   useEffect(() => {
     if (kind !== "terminal" || !restored) return;
-    const tabs = slots.map((slot) => ({ key: slot.key, agentId: live[slot.key]?.id ?? slot.restoreId }));
+    const tabs = slots.map((slot) => ({ key: slot.key, hostId: slot.hostId, agentId: live[slot.key]?.id ?? slot.restoreId }));
     sessionStorage.setItem(TABS_KEY, JSON.stringify({ selected, tabs } satisfies SavedTabs));
   }, [kind, restored, slots, live, selected]);
 
   const [seenRequest, setSeenRequest] = useState<SessionRequest | null>(null);
   if (restored && request && seenRequest !== request) {
     setSeenRequest(request);
-    const idle = slots.find((slot) => !slot.restoreId && !paneBusy(slot.key));
+    // A shell request always gets its own tab; an agent request reuses an idle tab (its shells move beside it).
+    const idle = request.shell ? undefined : slots.find((slot) => !slot.hostId && !slot.restoreId && !paneBusy(slot.key));
     if (idle) {
       setSlots(slots.map((slot) => slot.key === idle.key ? { ...slot, request } : slot));
       setSelected(idle.key);
@@ -93,18 +99,34 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
     if (focusKey && owner) setSelected(owner.key);
   }
 
+  // Each space keeps its own tabs; a space with none gets one, and selection follows the space.
+  const inSpace = (slot: Pane) => kind === "chat" || (slot.hostId ?? "") === space;
+  const shownSlots = slots.filter(inSpace);
+  if (restored && kind === "terminal" && shownSlots.length === 0) {
+    let key = `space-${space || "local"}`;
+    while (slots.some((slot) => slot.key === key)) key += "+";
+    setSlots([...slots, { key, hostId: space || undefined }]);
+    setSelected(key);
+  } else if (restored && shownSlots.length && !shownSlots.some((slot) => slot.key === selected)) {
+    setSelected(shownSlots[0].key);
+  }
+  // Tabs of a removed host are dropped (their panes stop when unmounted).
+  if (restored && hosts && kind === "terminal" && slots.some((slot) => slot.hostId && !hosts.some((host) => host.id === slot.hostId))) {
+    setSlots(slots.filter((slot) => !slot.hostId || hosts.some((host) => host.id === slot.hostId)));
+  }
+
   const add = () => {
     const key = `tab-${++counter.current}`;
-    setSlots([...slots, { key }]);
+    setSlots([...slots, { key, hostId: space || undefined }]);
     setSelected(key);
   };
 
   const close = () => {
-    if (!tab || slots.length < 2 || paneBusy(tab.key)) return;
-    const index = slots.indexOf(tab);
+    if (!tab || shownSlots.length < 2 || paneBusy(tab.key)) return;
+    const index = shownSlots.indexOf(tab);
     const remaining = slots.filter((slot) => slot !== tab);
     setSlots(remaining);
-    setSelected(remaining[Math.max(0, index - 1)].key);
+    setSelected(shownSlots.filter((slot) => slot !== tab)[Math.max(0, index - 1)].key);
     setStatus((all) => {
       const remainingStatus = { ...all };
       delete remainingStatus[tab.key];
@@ -125,6 +147,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
       request={pane.request}
       restoreId={pane.restoreId}
       tabKey={pane.key}
+      host={pane.hostId ? hosts?.find((host) => host.id === pane.hostId) : undefined}
       focusRequest={focusKey?.key === pane.key ? focusKey : null}
       onNavigate={onNavigate}
       onTabStatus={(next) => report(pane.key, next)}
@@ -147,7 +170,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
       <Tabs.Root value={selected} onValueChange={(value) => setSelected(String(value))} className="flex h-full min-h-0 flex-col gap-3">
         <div className="flex shrink-0 items-center gap-2 border-b-2 border-border pb-1">
           <Tabs.List aria-label={`${label} tabs`} className="flex min-w-0 gap-2 overflow-x-auto p-1">
-            {slots.map((slot) => {
+            {shownSlots.map((slot) => {
               const running = live[slot.key];
               return <Tabs.Tab key={slot.key} value={slot.key} aria-label={running ? `${running.provider} · ${running.workspace}` : undefined} className="flex max-w-52 shrink-0 items-center gap-2 px-3 py-1.5 font-mono text-sm data-active:bg-accent">
                 {running && <span aria-hidden className="size-2 shrink-0 bg-success" />}
@@ -159,14 +182,15 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
             })}
           </Tabs.List>
           <Button variant="outline" size="icon" aria-label={`Add ${kind} tab`} disabled={!restored} onClick={add}><Plus aria-hidden /></Button>
-          {slots.length > 1 && (
+          {shownSlots.length > 1 && (
             <Button variant="ghost" size="icon" aria-label={`Close ${kind} tab`} disabled={paneBusy(selected)} onClick={close}><X aria-hidden /></Button>
           )}
+          {kind === "terminal" && <div className="ml-auto shrink-0"><SessionHistory liveIds={Object.values(live).map((session) => session.id)} /></div>}
         </div>
         {restored && slots.map((slot) => {
           const shown = visible && slot.key === selected;
           return (
-            <Tabs.Panel key={slot.key} value={slot.key} keepMounted className="min-h-0 flex-1 data-hidden:hidden">
+            <Tabs.Panel key={slot.key} value={slot.key} keepMounted hidden={!inSpace(slot)} className="min-h-0 flex-1 data-hidden:hidden">
               {kind === "chat" ? <Chat
                 visible={shown}
                 onTabStatus={(next) => report(slot.key, next)}
@@ -176,7 +200,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
                   setSelected(open.key);
                   return true;
                 }}
-              /> : renderPane(slot, shown)}
+              /> : slot.hostId && !hosts?.some((host) => host.id === slot.hostId) ? null : renderPane(slot, shown)}
             </Tabs.Panel>
           );
         })}

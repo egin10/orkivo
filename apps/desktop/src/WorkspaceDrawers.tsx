@@ -4,12 +4,22 @@ import { Button } from "@/components/ui/button";
 import { SideDrawer } from "@/components/ui/history-drawer";
 import { api, errorMessage, type AttachmentPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
 
-export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach }: {
+export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach, sessionFor }: {
   workspace: Workspace | undefined;
   gitOnly?: boolean;
   onAttach?: (path: string) => void;
+  /** Session of the selected pane; Files and Changes then follow that pane's current folder. */
+  sessionFor?: () => string | undefined;
 }) {
   const [drawer, setDrawer] = useState<"files" | "changes" | null>(null);
+  const [pane, setPane] = useState<{ sid?: string; name: string }>({ name: "" });
+  const openDrawer = (next: "files" | "changes" | null) => {
+    setDrawer(next);
+    if (!next || !workspace) return;
+    const sid = sessionFor?.();
+    setPane({ sid, name: workspace.name });
+    if (sid) void api.sessionCwd(sid).then((dir) => setPane({ sid, name: dir.split(/[\\/]/).filter(Boolean).at(-1) ?? dir }), () => {});
+  };
   const [hasGit, setHasGit] = useState(false);
   const workspaceId = workspace?.id;
   const rootPath = workspace?.rootPath;
@@ -26,49 +36,51 @@ export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach }: {
   return (
     <>
       <SideDrawer title="Workspace files" label="Files" icon={<FolderTree aria-hidden />}
-        open={drawer === "files"} onOpenChange={(open) => setDrawer(open ? "files" : null)}>
+        open={drawer === "files"} onOpenChange={(open) => openDrawer(open ? "files" : null)}>
         {drawer === "files" && (workspace?.rootPath
-          ? <Files key={workspace.id} workspace={workspace} onAttach={onAttach && ((path) => {
+          ? <Files key={`${workspace.id}:${pane.sid}`} workspace={workspace} sessionId={pane.sid} title={pane.name || workspace.name} onAttach={onAttach && ((path) => {
               setDrawer(null);
               onAttach(path);
             })} />
           : <p className="text-sm text-muted-foreground">Select a workspace with a folder to browse files.</p>)}
       </SideDrawer>
       {(!gitOnly || hasGit) && <SideDrawer wide title="Workspace changes" label="Changes" icon={<GitBranch aria-hidden />}
-        open={drawer === "changes"} onOpenChange={(open) => setDrawer(open ? "changes" : null)}>
+        open={drawer === "changes"} onOpenChange={(open) => openDrawer(open ? "changes" : null)}>
         {drawer === "changes" && (workspace?.rootPath
-          ? <Changes key={workspace.id} workspace={workspace} />
+          ? <Changes key={`${workspace.id}:${pane.sid}`} workspace={workspace} sessionId={pane.sid} title={pane.name || workspace.name} />
           : <p className="text-sm text-muted-foreground">Select a workspace with a folder to inspect Git changes.</p>)}
       </SideDrawer>}
     </>
   );
 }
 
-function Files({ workspace, onAttach }: { workspace: Workspace; onAttach?: (path: string) => void }) {
+type Source = { workspace: Workspace; sessionId?: string; title: string };
+
+function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: (path: string) => void }) {
   const [path, setPath] = useState("");
   const [listing, setListing] = useState<WorkspaceDirectory | null>(null);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<string | null>(null);
   useEffect(() => {
     let active = true;
-    api.listWorkspaceFiles(workspace.id, path).then(
+    api.listWorkspaceFiles(workspace.id, path, sessionId).then(
       (value) => { if (active) setListing(value); },
       (failure) => { if (active) setError(errorMessage(failure)); },
     );
     return () => { active = false; };
-  }, [workspace.id, path]);
+  }, [workspace.id, path, sessionId]);
   const navigate = (next: string) => {
     setListing(null);
     setError("");
     setPath(next);
   };
-  if (open) return <FileView workspace={workspace} path={open} onBack={() => setOpen(null)} />;
+  if (open) return <FileView workspace={workspace} sessionId={sessionId} title={title} path={open} onBack={() => setOpen(null)} />;
   return (
     <div className="grid gap-3">
       <div className="flex items-center gap-2">
         <Button variant="outline" size="icon" aria-label="Parent directory" disabled={!path}
           onClick={() => navigate(path.split("/").slice(0, -1).join("/"))}><ArrowLeft aria-hidden /></Button>
-        <p className="break-all font-mono text-sm">{workspace.name}{path ? ` / ${path}` : ""}</p>
+        <p className="break-all font-mono text-sm">{title}{path ? ` / ${path}` : ""}</p>
       </div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!error && !listing && <p role="status" className="text-sm text-muted-foreground">Loading files…</p>}
@@ -109,7 +121,7 @@ function Files({ workspace, onAttach }: { workspace: Workspace; onAttach?: (path
   );
 }
 
-function Changes({ workspace }: { workspace: Workspace }) {
+function Changes({ workspace, sessionId, title }: Source) {
   const [items, setItems] = useState<WorkspaceChange[] | null>();
   const [selected, setSelected] = useState<WorkspaceChange | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
@@ -118,27 +130,27 @@ function Changes({ workspace }: { workspace: Workspace }) {
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
-    api.listWorkspaceChanges(workspace.id).then(
+    api.listWorkspaceChanges(workspace.id, sessionId).then(
       (value) => { if (active) setItems(value); },
       (failure) => { if (active) setError(errorMessage(failure)); },
     );
     return () => { active = false; };
-  }, [workspace.id, revision]);
+  }, [workspace.id, sessionId, revision]);
   useEffect(() => {
     if (!selected || selected.status === "??") return;
     let active = true;
-    api.workspaceChangeDiff(workspace.id, selected.path).then(
+    api.workspaceChangeDiff(workspace.id, selected.path, sessionId).then(
       (value) => { if (active) setDiff(value); },
       (failure) => { if (active) setDiffError(errorMessage(failure)); },
     );
     return () => { active = false; };
-  }, [selected, workspace.id, revision]);
+  }, [selected, workspace.id, sessionId, revision]);
 
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(12rem,20rem)_minmax(0,1fr)] gap-4">
     <div className="grid min-h-0 content-start gap-3 overflow-y-auto">
       <div className="flex items-center justify-between gap-2">
-        <p className="min-w-0 break-all font-mono text-sm">{workspace.name}</p>
+        <p className="min-w-0 break-all font-mono text-sm">{title}</p>
         <Button variant="outline" size="icon" aria-label="Refresh changes" onClick={() => {
           setItems(undefined);
           setError("");
@@ -173,7 +185,7 @@ function Changes({ workspace }: { workspace: Workspace }) {
       {selected ? (
         <section aria-label="Selected change" className="flex min-h-0 min-w-0 flex-col gap-2 border-2 p-3">
           <h3 className="break-all font-heading text-sm font-semibold">{selected.path}</h3>
-          {selected.status === "??" && <FileContent workspace={workspace} path={selected.path} note="New file, not tracked by Git yet." />}
+          {selected.status === "??" && <FileContent workspace={workspace} sessionId={sessionId} title={title} path={selected.path} note="New file, not tracked by Git yet." />}
           {diffError && <p role="alert" className="text-sm text-destructive">{diffError}</p>}
           {selected.status !== "??" && !diffError && diff === null && <p role="status" className="text-sm text-muted-foreground">Loading diff…</p>}
           {diff !== null && (diff ? <Diff text={diff} /> : <p className="text-sm text-muted-foreground">No text diff available.</p>)}
@@ -186,28 +198,28 @@ function Changes({ workspace }: { workspace: Workspace }) {
 }
 
 /** Read-only file viewer: text only, up to 1 MiB, confined to the workspace folder by the backend. */
-function FileView({ workspace, path, onBack }: { workspace: Workspace; path: string; onBack: () => void }) {
+function FileView({ workspace, sessionId, title, path, onBack }: Source & { path: string; onBack: () => void }) {
   return (
     <div className="grid min-w-0 gap-3">
       <div className="flex items-center gap-2">
         <Button variant="outline" size="icon" aria-label="Back to files" onClick={onBack}><ArrowLeft aria-hidden /></Button>
-        <p className="min-w-0 break-all font-mono text-sm">{workspace.name} / {path}</p>
+        <p className="min-w-0 break-all font-mono text-sm">{title} / {path}</p>
       </div>
-      <FileContent workspace={workspace} path={path} />
+      <FileContent workspace={workspace} sessionId={sessionId} title={title} path={path} />
     </div>
   );
 }
 
-function FileContent({ workspace, path, note }: { workspace: Workspace; path: string; note?: string }) {
+function FileContent({ workspace, sessionId, path, note }: Source & { path: string; note?: string }) {
   const [file, setFile] = useState<{ path: string; value: AttachmentPreview | string } | null>(null);
   useEffect(() => {
     let active = true;
-    api.previewWorkspaceAttachment(workspace.id, path).then(
+    api.previewWorkspaceAttachment(workspace.id, path, sessionId).then(
       (value) => { if (active) setFile({ path, value }); },
       (failure) => { if (active) setFile({ path, value: errorMessage(failure) }); },
     );
     return () => { active = false; };
-  }, [workspace.id, path]);
+  }, [workspace.id, path, sessionId]);
   if (file?.path !== path) return <p role="status" className="text-sm text-muted-foreground">Loading file…</p>;
   if (typeof file.value === "string") return <p role="alert" className="text-sm text-destructive">{file.value}</p>;
   const lines = file.value.content.split("\n");

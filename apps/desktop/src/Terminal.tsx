@@ -3,17 +3,16 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Circle, CircleAlert, Columns2, Folder, GitBranch, LoaderCircle, Play, Rows2, Square, Terminal as TerminalIcon, TriangleAlert, X } from "lucide-react";
+import { Bot, Circle, CircleAlert, Columns2, GitBranch, LoaderCircle, Play, Rows2, Square, Terminal as TerminalIcon, TriangleAlert, X } from "lucide-react";
 import { watchAgentActivity, type AgentStatus } from "@/agentActivity";
 import { Button } from "@/components/ui/button";
-import { resolveSessionLaunch, StartWorkspaceSession, type SessionChoices, type SessionLaunch } from "@/SessionSetup";
+import { StartWorkspaceSession, type SessionChoices, type SessionLaunch } from "@/SessionSetup";
 import { WorkspaceDrawers } from "@/WorkspaceDrawers";
 import { HistoryDrawer } from "@/components/ui/history-drawer";
 import {
   api,
   errorMessage,
   isIpcError,
-  type Account,
   type ConnectionProfile,
   type ProviderKind,
   type SessionEvent,
@@ -62,7 +61,8 @@ export type LiveSession = {
   lastActive: number;
 };
 /** Workspace navigation may also carry a confirmed launch. */
-export type SessionRequest = { workspaceId: string; n: number; selection?: SessionLaunch };
+/** `shell`: open a plain shell in the workspace (always a new tab); `selection`: start an agent. */
+export type SessionRequest = { workspaceId: string; n: number; selection?: SessionLaunch; shell?: boolean };
 
 export function SessionTerminal({
   visible = true,
@@ -73,7 +73,10 @@ export function SessionTerminal({
   onTabStatus,
   focusRequest,
   tabKey,
+  host,
 }: {
+  /** SSH host for a remote tab: panes run `ssh`, and agent, files and Git tools are hidden. */
+  host?: { id: string; name: string };
   visible?: boolean;
   restoreId?: string;
   /** Stable tab id; the tab's panes and shell ids are saved under it so a webview reload can re-attach them. */
@@ -86,6 +89,8 @@ export function SessionTerminal({
   /** Opens another page, e.g. Accounts to confirm a provider executable. */
   onNavigate?: (page: "Accounts" | "Workspaces") => void;
 }) {
+  const hostId = host?.id;
+  const hostName = host?.name;
   const [agent, setAgent] = useState<{ activity: AgentStatus; completions: number; lastActive: number }>(() => ({ activity: "idle", completions: 0, lastActive: Date.now() }));
   const watcher = useRef<ReturnType<typeof watchAgentActivity> | null>(null);
   const term = useRef<Terminal | null>(null);
@@ -122,7 +127,7 @@ export function SessionTerminal({
     const storageKey = SHELLS_PREFIX + tabKey;
     const data: SavedShells = {
       layout,
-      shells: shells.map(({ key, cwd, workspaceId }) => ({ key, cwd, workspaceId, sid: shellIds.current.get(key) })),
+      shells: shells.map(({ key, cwd, workspaceId, hostId }) => ({ key, cwd, workspaceId, hostId, sid: shellIds.current.get(key) })),
     };
     sessionStorage.setItem(storageKey, JSON.stringify(data));
     // Runs on tab close, not on a webview reload, so a reload keeps the saved panes.
@@ -130,19 +135,15 @@ export function SessionTerminal({
   }, [tabKey, layout, shells, sidTick]);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
-  const [history, setHistory] = useState<SessionRecord[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
-  if (!visible && historyOpen) setHistoryOpen(false);
   if (!visible && setupOpen) setSetupOpen(false);
   const startBtn = useRef<HTMLButtonElement>(null);
   const setupRef = useRef<HTMLElement>(null);
   const [choices, setChoices] = useState<SessionChoices>({ profileId: "", accountId: null, model: "" });
   const { profileId } = choices;
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  useEffect(() => void api.listAccounts().then(setAccounts, () => {}), [visible]);
   const [id, setId] = useState<string | null>(null);
+  const sessionFor = useCallback((key: string) => key === MAIN ? id ?? undefined : shellIds.current.get(key), [id]);
   const [activeLaunch, setActiveLaunch] = useState<SessionLaunchInfo>();
   const sentSize = useRef<{ id: string; rows: number; cols: number } | null>(null);
   const [seenRequest, setSeenRequest] = useState<SessionRequest | null>(null);
@@ -162,7 +163,6 @@ export function SessionTerminal({
   const apply = useCallback(([w, p, h]: Awaited<ReturnType<typeof load>>) => {
     setWorkspaces(w);
     setProfiles(p);
-    setHistory(h);
     const withFolder = w.filter((x) => x.rootPath);
     setWorkspaceId((cur) => (withFolder.some((x) => x.id === cur) ? cur : withFolder[0]?.id ?? ""));
     setChoices((cur) => p.some((profile) => profile.id === cur.profileId)
@@ -309,6 +309,8 @@ export function SessionTerminal({
     setLayout((root) => !root ? MAIN_PANE : hasPane(root, MAIN) ? root : { type: "split", dir: "right", ratio: 0.5, a: MAIN_PANE, b: root });
     setSelectedPane(MAIN);
     await new Promise((resolve) => requestAnimationFrame(resolve));
+    // A pending auto-shell frame may have selected its shell meanwhile; the new agent stays the active pane.
+    setSelectedPane(MAIN);
     fit.current?.fit();
     t.reset();
     setReconfirm(null);
@@ -362,22 +364,14 @@ export function SessionTerminal({
     if (sid === id) watcher.current?.interrupt();
     void api.stopSession(sid).catch((e) => setStatus(`Failed: ${errorMessage(e)}`));
   };
-  const wsName = (wid: string) => workspaces.find((w) => w.id === wid)?.name ?? "(removed)";
-  const profileLabel = (pid: string) => profiles.find((p) => p.id === pid)?.label ?? "(unknown)";
   const withFolder = workspaces.filter((w) => w.rootPath);
   const ws = workspaces.find((w) => w.id === workspaceId);
   const sel = profiles.find((p) => p.id === profileId);
   const ready = ws && sel;
-  const preview = !id && resolveSessionLaunch(profiles, accounts, choices);
-  const selectedAccount = preview && accounts.find((item) => item.id === preview.choices.accountId);
-  const accountLabel = selectedAccount ? selectedAccount.name
-    : activeLaunch?.accountName ?? (activeLaunch?.configDir || (activeLaunch || preview ? "Provider login" : "—"));
-  const selectedModel = activeLaunch?.model ?? (preview ? preview.launch.model : "");
-  const modelLabel = selectedModel || (activeLaunch || preview ? "Provider default" : "—");
   const showTerminal = !!id || status === "STARTING";
   useEffect(() => {
     // Keyboard users land on the next action: Start if ready, else the first action in the setup panel.
-    if (!request || request.selection || !visible || id) return;
+    if (!request || request.selection || request.shell || !visible || id) return;
     const raf = requestAnimationFrame(() => {
       const b = startBtn.current;
       if (b && !b.disabled) b.focus();
@@ -416,31 +410,32 @@ export function SessionTerminal({
   }, [id, labelShell, sidTick]);
   const dirName = shellDir?.split(/[\\/]/).filter(Boolean).at(-1) ?? shellDir;
   useEffect(() => {
-    const label = liveProvider ?? ((labelShell && dirName) || "New terminal");
+    const label = hostName ?? liveProvider ?? ((labelShell && dirName) || "New terminal");
     onTabStatus?.({ label, busy: restoring || !!id || status === "STARTING", workspaceId });
-  }, [onTabStatus, liveProvider, labelShell, dirName, id, status, restoring, workspaceId]);
+  }, [onTabStatus, hostName, liveProvider, labelShell, dirName, id, status, restoring, workspaceId]);
   const folderWs = ws?.rootPath ? ws.id : "";
   const openShell = useCallback(() => {
     const key = `shell-${++paneSeq.current}`;
     const el = paneElement();
-    setShells((list) => [...list, { key, cwd: null, el, workspaceId: folderWs }]);
+    setShells((list) => [...list, { key, cwd: null, el, workspaceId: folderWs, hostId }]);
     setLayout((root) => root ?? { type: "leaf", key });
     setSelectedPane(key);
     setAutoShell(true);
-  }, [folderWs]);
+  }, [folderWs, hostId]);
   useEffect(() => {
-    if (layout || restoring || !autoShell || !folderWs || !visible) return;
+    if (layout || restoring || !autoShell || (!folderWs && !hostId) || !visible) return;
     const frame = requestAnimationFrame(openShell);
     return () => cancelAnimationFrame(frame);
-  }, [layout, restoring, autoShell, folderWs, visible, openShell]);
+  }, [layout, restoring, autoShell, folderWs, hostId, visible, openShell]);
   /** Splits a pane; the new shell starts in the current folder of the pane being split. */
   const splitPane = async (key: string, dir: SplitDir) => {
     setMenu(null);
-    const source = key === MAIN ? id : shellIds.current.get(key);
+    // Remote panes open a new ssh connection; its folder cannot be read locally.
+    const source = host ? null : key === MAIN ? id : shellIds.current.get(key);
     const cwd = source ? await api.sessionCwd(source).catch(() => null) : null;
     const next = `shell-${++paneSeq.current}`;
     const el = paneElement();
-    setShells((list) => [...list, { key: next, cwd, el, workspaceId }]);
+    setShells((list) => [...list, { key: next, cwd, el, workspaceId, hostId: host?.id }]);
     setLayout((root) => root && replacePane(root, key, { type: "split", dir, ratio: 0.5, a: { type: "leaf", key }, b: { type: "leaf", key: next } }));
     setSelectedPane(next);
   };
@@ -494,55 +489,11 @@ export function SessionTerminal({
   return (
     <div hidden={!visible} className="h-full min-h-0">
       <div className="flex h-full min-h-0 flex-col">
-        <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b-2 border-border pb-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <div className="flex min-w-0 items-center gap-2">
-              <Folder aria-hidden className="size-4 shrink-0 text-brand" />
-              <span className="truncate font-heading text-sm leading-5 font-semibold" title={ws?.name}>{ws?.name ?? "Terminal workspace"}</span>
-            </div>
-            <dl className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5">
-              <SessionDetail label="Folder" value={activeLaunch?.workspaceFolder ?? ws?.rootPath ?? "—"} wide />
-              <SessionDetail label="Profile" value={activeLaunch?.profileLabel ?? sel?.label ?? "—"} />
-              <SessionDetail label="Account" value={accountLabel} />
-              <SessionDetail label="Model" value={modelLabel} />
-            </dl>
-          </div>
-          <div className="ml-auto flex shrink-0 items-center gap-2">
-            {visible && <WorkspaceDrawers key={ws?.id ?? ""} workspace={ws} />}
-            <HistoryDrawer title="Session history" open={historyOpen} onOpenChange={(open) => {
-              setHistoryOpen(open);
-              if (open) void refresh().catch((error) => setStatus(`Failed: ${errorMessage(error)}`));
-            }}>
-            {history.length === 0 ? (
-              <p className="text-sm text-muted-foreground">No sessions yet.</p>
-            ) : (
-              <table className="w-full min-w-max text-left text-sm [&_td]:pr-3 [&_th]:pr-3">
-                <thead className="text-muted-foreground">
-                  <tr><th className="py-1 font-medium">Started</th><th className="font-medium">Workspace</th><th className="font-medium">Provider</th><th className="font-medium">State</th><th className="font-medium">Exit</th><th /></tr>
-                </thead>
-                <tbody className="divide-y">
-                  {history.map((s) => (
-                    <tr key={s.id}>
-                      <td className="py-1.5">{new Date(s.startedAt).toLocaleString()}</td>
-                      <td>{wsName(s.workspaceId)}</td>
-                      <td>{profileLabel(s.connectionProfileId)}</td>
-                      <td><StateBadge state={s.state} /></td>
-                      <td>{s.exitCode ?? "—"}</td>
-                      <td>{s.state === "RUNNING" && s.id !== id && <Button variant="ghost" size="sm" onClick={() => stop(s.id)}>Stop</Button>}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-            </HistoryDrawer>
-          </div>
-        </header>
-        <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
-          <section ref={setupRef} aria-label="Session setup" className="flex shrink-0 flex-col gap-2 border-2 bg-card px-3 py-2">
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {badgeFor(status) !== "RUNNING" && <StateBadge state={badgeFor(status)} />}
+        <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b-2 border-border pb-2">
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+              {!["RUNNING", "IDLE"].includes(badgeFor(status)) && <StateBadge state={badgeFor(status)} />}
               {layout && <>
-                {ws && <BranchLabel workspaceId={ws.id} visible={visible} />}
+                {ws && !host && <BranchLabel workspaceId={ws.id} visible={visible} paneKey={selectedPane} sessionFor={sessionFor} sidTick={sidTick} />}
                 <Button variant="ghost" size="icon" aria-label="Split terminal right"
                   title="Split right (or right-click a pane)" onClick={() => void splitPane(selectedPane, "right")}><Columns2 /></Button>
                 <Button variant="ghost" size="icon" aria-label="Split terminal down"
@@ -550,18 +501,25 @@ export function SessionTerminal({
                 {selectedPane !== MAIN && shellEl(selectedPane) && <Button variant="ghost" size="icon" aria-label="Close split pane"
                   title="Close split pane" onClick={() => closePane(selectedPane)}><X /></Button>}
               </>}
-              {id ? (
+              {host ? (
+                <span className="font-mono text-xs text-muted-foreground" title="Remote host (ssh)">ssh · {host.name}</span>
+              ) : id ? (selectedPane === MAIN || !shellEl(selectedPane)) && (
+                // Stop belongs to the agent: shown only while the agent pane is the active one.
                 <Button variant="destructive" size="icon" aria-label="Stop" title="Stop session" onClick={() => stop(id)}>
                   <Square />
                 </Button>
               ) : (
-                <Button ref={startBtn} onClick={() => setSetupOpen(true)}
+                <Button ref={startBtn} size="icon" aria-label="Start agent" title="Start agent" onClick={() => setSetupOpen(true)}
                   disabled={restoring || !ready || status === "STARTING"}>
-                  <Play /> Start session
+                  <Bot />
                 </Button>
               )}
-            </div>
-            {!id && !ready && (
+            {visible && !host && <WorkspaceDrawers key={ws?.id ?? ""} workspace={ws} sessionFor={() => sessionFor(selectedPane)} />}
+          </div>
+        </header>
+        <div className="flex min-h-0 flex-1 flex-col gap-3 pt-3">
+          <section ref={setupRef} aria-label="Session setup" className="flex shrink-0 flex-col gap-2 empty:hidden">
+            {!id && !ready && !host && (
               <ul className="flex flex-col gap-2 text-sm" aria-label="Before you start">
                 {profiles.length === 0 && (
                   <li className="flex flex-wrap items-center gap-2">
@@ -610,7 +568,7 @@ export function SessionTerminal({
             {!layout?.type || !hasPane(layout, MAIN) ? <div hidden><Slot el={primaryEl} inert /></div> : null}
             {shells.map((shell) => createPortal(
               <div className="absolute inset-0" {...paneEvents(shell.key)}>
-                <ShellPane workspaceId={shell.workspaceId} cwd={shell.cwd} sid={shell.sid}
+                <ShellPane workspaceId={shell.workspaceId} cwd={shell.cwd} sid={shell.sid} hostId={shell.hostId} selected={selectedPane === shell.key}
                   onStarted={(sid) => { shellIds.current.set(shell.key, sid); setSidTick((n) => n + 1); }} onExit={() => closePane(shell.key)} />
               </div>,
               shell.el, shell.key,
@@ -629,7 +587,7 @@ export function SessionTerminal({
                 <TerminalIcon aria-hidden className="mx-auto size-6 text-brand" />
                 <p className="font-heading font-semibold">No active terminal</p>
                 <p className="text-sm text-muted-foreground">
-                  Select Start session to run an agent{folderWs ? ", or open a plain shell" : ""}.
+                  Use Start agent to run an agent{folderWs ? ", or open a plain shell" : ""}.
                 </p>
                 {folderWs && <Button variant="outline" size="sm" className="mx-auto" onClick={openShell}>
                   <TerminalIcon aria-hidden /> Open shell</Button>}
@@ -638,15 +596,6 @@ export function SessionTerminal({
           </div>
         </div>
       </div>
-    </div>
-  );
-}
-
-function SessionDetail({ label, value, wide = false }: { label: string; value: string; wide?: boolean }) {
-  return (
-    <div className="flex min-w-0 items-center gap-1">
-      <dt className="shrink-0 text-muted-foreground">{label}</dt>
-      <dd title={value} className={`truncate font-mono ${wide ? "max-w-48" : "max-w-28"}`}>{value}</dd>
     </div>
   );
 }
@@ -686,8 +635,8 @@ function StateBadge({ state }: { state: Badge }) {
 
 type SplitDir = "right" | "down";
 /** `sid` is set for shells restored after a reload; the pane re-attaches to it. */
-type Shell = { key: string; cwd: string | null; el: HTMLDivElement; workspaceId: string; sid?: string };
-type SavedShells = { layout: Pane | null; shells: { key: string; cwd: string | null; workspaceId: string; sid?: string }[] };
+type Shell = { key: string; cwd: string | null; el: HTMLDivElement; workspaceId: string; sid?: string; hostId?: string };
+type SavedShells = { layout: Pane | null; shells: Omit<Shell, "el">[] };
 const SHELLS_PREFIX = "orkivo.shells.";
 function readSavedShells(tabKey?: string): SavedShells | null {
   if (!tabKey) return null;
@@ -781,16 +730,19 @@ let orphanCleanup: Promise<unknown> | null = null;
 const clearOrphanShells = () => (orphanCleanup ??= api.stopOrphanShells(savedShellIds()).catch(() => 0));
 
 /** A split pane running the user's shell; stopped when the pane closes. */
-function ShellPane({ workspaceId, cwd, sid: restoreSid, onStarted, onExit }: {
+function ShellPane({ workspaceId, cwd, sid: restoreSid, hostId, selected, onStarted, onExit }: {
   workspaceId: string;
+  /** Focus the shell once it starts only if its pane is still the selected one (an agent may have taken over). */
+  selected: boolean;
+  hostId?: string;
   cwd: string | null;
   sid?: string;
   onStarted: (sid: string) => void;
   onExit: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const callbacks = useRef({ onStarted, onExit });
-  useLayoutEffect(() => { callbacks.current = { onStarted, onExit }; });
+  const callbacks = useRef({ onStarted, onExit, selected });
+  useLayoutEffect(() => { callbacks.current = { onStarted, onExit, selected }; });
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const { terminal: t, fit, dispose } = openTerminal(ref.current!);
@@ -828,14 +780,14 @@ function ShellPane({ workspaceId, cwd, sid: restoreSid, onStarted, onExit }: {
     };
     clearOrphanShells()
       .then(attach)
-      .then((id) => id ?? (closed ? Promise.reject(new Error("closed")) : api.startShell(workspaceId, cwd, t.rows, t.cols, onOutput, onEvent)))
+      .then((id) => id ?? (closed ? Promise.reject(new Error("closed")) : api.startShell(workspaceId, cwd, t.rows, t.cols, onOutput, onEvent, hostId ?? null)))
       .then((id) => {
         sid = id;
         if (closed) void api.stopSession(id).catch(() => {});
         else {
           callbacks.current.onStarted(id);
           void api.resizeSession(id, t.rows, t.cols).catch(() => {});
-          t.focus();
+          if (callbacks.current.selected) t.focus();
         }
       }, (e) => { if (!closed) setError(errorMessage(e)); });
     return () => {
@@ -846,7 +798,7 @@ function ShellPane({ workspaceId, cwd, sid: restoreSid, onStarted, onExit }: {
       if (sid) void api.stopSession(sid).catch(() => {});
       dispose();
     };
-  }, [workspaceId, cwd, restoreSid]);
+  }, [workspaceId, cwd, restoreSid, hostId]);
   return (
     <>
       <div ref={ref} role="region" aria-label="Split terminal pane" className="absolute inset-2 overflow-hidden" />
@@ -884,21 +836,78 @@ function PaneMenu({ x, y, main, onSplit, onRemove, onClose }: {
 }
 
 /** Current Git branch of the workspace; refreshed while visible because agents may switch branches. */
-function BranchLabel({ workspaceId, visible }: { workspaceId: string; visible: boolean }) {
+function BranchLabel({ workspaceId, visible, paneKey, sessionFor, sidTick }: {
+  workspaceId: string;
+  visible: boolean;
+  /** Selected pane; the branch follows that pane's current folder. */
+  paneKey: string;
+  sessionFor: (paneKey: string) => string | undefined;
+  sidTick: number;
+}) {
   const [branch, setBranch] = useState<string | null>(null);
   useEffect(() => {
     if (!visible) return;
     let active = true;
-    const load = () => api.workspaceBranch(workspaceId).then((b) => { if (active) setBranch(b); }, () => {});
+    const load = () => {
+      const sid = sessionFor(paneKey);
+      // Falls back to the workspace folder until the pane's process is known.
+      const request = sid ? api.sessionBranch(sid).catch(() => api.workspaceBranch(workspaceId)) : api.workspaceBranch(workspaceId);
+      return request.then((b) => { if (active) setBranch(b); }, () => {});
+    };
     void load();
-    const timer = window.setInterval(load, 10_000);
+    const timer = window.setInterval(load, 3000);
     return () => { active = false; window.clearInterval(timer); };
-  }, [workspaceId, visible]);
+  }, [workspaceId, visible, paneKey, sessionFor, sidTick]);
   if (!branch) return null;
   return (
     <span title={`Git branch: ${branch}`} className="inline-flex max-w-48 items-center gap-1 border px-2 py-0.5 font-mono text-xs">
       <GitBranch aria-hidden className="size-3.5 shrink-0" />
       <span className="truncate">{branch}</span>
     </span>
+  );
+}
+
+/** All agent sessions on this computer; opened from the right end of the Spaces tab bar. */
+export function SessionHistory({ liveIds }: { liveIds: string[] }) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<{ history: SessionRecord[]; workspaces: Workspace[]; profiles: ConnectionProfile[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => Promise.all([api.listSessions(), api.listWorkspaces(), api.listConnectionProfiles()]).then(
+    ([history, workspaces, profiles]) => setData({ history, workspaces, profiles }),
+    (failure) => setError(errorMessage(failure)),
+  );
+  const stop = (sid: string) => api.stopSession(sid).then(load, (failure) => setError(errorMessage(failure)));
+  const wsName = (wid: string) => data?.workspaces.find((w) => w.id === wid)?.name ?? "(removed)";
+  const profileLabel = (pid: string) => data?.profiles.find((p) => p.id === pid)?.label ?? "(unknown)";
+  return (
+    <HistoryDrawer title="Session history" open={open} onOpenChange={(next) => {
+      setOpen(next);
+      setError(null);
+      if (next) void load();
+    }}>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {data?.history.length === 0 ? (
+        <p className="text-sm text-muted-foreground">No sessions yet.</p>
+      ) : data && (
+        <table className="w-full min-w-max text-left text-sm [&_td]:pr-3 [&_th]:pr-3">
+          <thead className="text-muted-foreground">
+            <tr><th className="py-1 font-medium">Started</th><th className="font-medium">Workspace</th><th className="font-medium">Provider</th><th className="font-medium">State</th><th className="font-medium">Exit</th><th /></tr>
+          </thead>
+          <tbody className="divide-y">
+            {data.history.map((s) => (
+              <tr key={s.id}>
+                <td className="py-1.5">{new Date(s.startedAt).toLocaleString()}</td>
+                <td>{wsName(s.workspaceId)}</td>
+                <td>{profileLabel(s.connectionProfileId)}</td>
+                <td><StateBadge state={s.state} /></td>
+                <td>{s.exitCode ?? "—"}</td>
+                {/* Sessions shown in a tab are stopped from that tab. */}
+                <td>{s.state === "RUNNING" && !liveIds.includes(s.id) && <Button variant="ghost" size="sm" onClick={() => void stop(s.id)}>Stop</Button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </HistoryDrawer>
   );
 }

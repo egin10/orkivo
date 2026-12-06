@@ -361,6 +361,34 @@ impl Supervisor {
         Ok(id)
     }
 
+    /// Opens an SSH pane: the system `ssh` client in a PTY, started in the user's home folder.
+    /// Treated like a shell pane (no history, re-attachable, stopped as an orphan).
+    pub fn start_ssh(
+        self: &Arc<Self>,
+        host: &crate::ssh_hosts::SshHost,
+        rows: u16,
+        cols: u16,
+        sink: Sink,
+    ) -> Result<String> {
+        crate::ssh_hosts::check_destination(&host.destination)?;
+        pty::size(rows, cols)?;
+        let home = std::env::var("HOME")
+            .ok()
+            .and_then(|home| validate_dir(&home).ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let pty = pty::spawn(&host.argv(), &home, TERM_ENV, rows, cols)?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let info = SessionLaunchInfo {
+            workspace_folder: home.to_string_lossy().into_owned(),
+            profile_label: format!("SSH {}", host.name),
+            account_name: None,
+            config_dir: None,
+            model: None,
+        };
+        self.launch(id.clone(), info, pty, sink, true);
+        Ok(id)
+    }
+
     /// Current folder of a live session's process; falls back to its launch folder where the OS does not expose it.
     pub fn cwd(&self, id: &str) -> Result<String> {
         let s = self

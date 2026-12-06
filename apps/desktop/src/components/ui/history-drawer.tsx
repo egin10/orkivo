@@ -14,8 +14,8 @@ export function SideDrawer({ title, label, icon, open, onOpenChange, children, w
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Trigger render={<Button variant="outline" />}>
-        {icon} {label}
+      <Dialog.Trigger render={<Button variant="outline" size="icon" aria-label={label} title={label} />}>
+        {icon}
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40" />

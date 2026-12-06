@@ -7,3 +7,4 @@ Create numbered ADRs as decisions are validated. Each ADR records context, decis
 [ADR 0014](0014-signed-desktop-updates.md) records the GitHub release check and signed AppImage update path.
 
 [ADR 0017](0017-overview-account-usage.md) records the sources and platform scope for the Overview usage summary.
+[ADR 0018](0018-ssh-spaces.md) adds SSH hosts under Spaces using the system `ssh` client; Orkivo stores no SSH credentials.

@@ -73,8 +73,11 @@ async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") 
   await userEvent.click(screen.getByRole("tab", { name: tab }));
 }
 
+let sshHosts: { id: string; name: string; destination: string; port: number | null }[] = [];
+
 beforeEach(() => {
   sessionStorage.clear();
+  sshHosts = [];
   workspaces = [];
   profiles = [];
   calls = [];
@@ -151,6 +154,8 @@ beforeEach(() => {
         return `shell-${calls.filter((c) => c.cmd === "start_shell").length}`;
       case "workspace_branch":
         return "main";
+      case "session_branch":
+        return (args as { id: string }).id.startsWith("shell-") ? "feature" : "main";
       case "workspace_change_diff":
         return "-old\n+new";
       case "preview_workspace_attachment":
@@ -245,6 +250,14 @@ beforeEach(() => {
         return "Component inventory\n  Hooks (1)";
       case "add_account":
       case "remove_account":
+      case "list_ssh_hosts":
+        return sshHosts;
+      case "add_ssh_host": {
+        const { name, destination, port } = args as { name: string; destination: string; port: number | null };
+        const host = { id: `h${sshHosts.length + 1}`, name, destination, port };
+        sshHosts = [...sshHosts, host];
+        return host;
+      }
       case "list_models":
         return (args as { provider: string }).provider === "codex"
           ? [{ id: "gpt-test", displayName: "GPT Test", isDefault: true }]
@@ -266,15 +279,14 @@ test.each([null, "simple"])("opens the developer workspace with any legacy mode 
   render(<App />);
   const nav = screen.getByRole("navigation", { name: "Main" });
   expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
-  expect(within(nav).getByRole("button", { name: "Terminal" })).toBeVisible();
+  expect(within(nav).getByRole("button", { name: "Spaces" })).toBeVisible();
   expect(within(nav).queryByRole("button", { name: /Switch to (Simple|Advanced) Mode/ })).toBeNull();
   expect(within(nav).queryByRole("button", { name: "Chat" })).toBeNull();
 
   const settings = within(nav).getByRole("button", { name: "Settings" });
-  const usage = within(nav).getByRole("button", { name: "Usage" });
   const theme = within(nav).getByRole("button", { name: "Switch to light mode" });
-  expect(settings.nextElementSibling).toBe(usage);
-  expect(usage.textContent?.trim()).toBe("");
+  // Usage lives on Overview; there is no separate Usage page.
+  expect(within(nav).queryByRole("button", { name: "Usage" })).toBeNull();
   expect(settings.parentElement).toBe(theme.parentElement);
 
   await user.click(settings);
@@ -371,12 +383,7 @@ test("Overview shows named usage without credentials and Usage preserves the ref
   expect(await within(summary).findByRole("progressbar", { name: "5h usage" })).toBeVisible();
   expect(calls).toContainEqual({ cmd: "codex_usage", args: { accountId: "c1" } });
   const nav = screen.getByRole("navigation", { name: "Main" });
-  const usage = within(nav).getByRole("button", { name: "Usage" });
   expect(within(nav).queryByRole("button", { name: "Skills" })).toBeNull();
-  await user.click(usage);
-  expect(await screen.findByText("Lifetime tokens: 12,345")).toBeVisible();
-  expect(screen.getByText("2026-12-06: 300 tokens")).toBeVisible();
-  expect(await screen.findByText(/1 of 2 replies reported tokens/)).toBeVisible();
   usageError = { code: "IO", message: "Codex usage refresh timed out." };
   await user.click(screen.getByRole("button", { name: "Refresh usage for cx" }));
   expect(await screen.findByText("Stale")).toBeVisible();
@@ -429,15 +436,14 @@ test("sessions page re-attaches to a live session and shows history", async () =
   }, rec("s1", "INTERRUPTED", null), rec("s0", "EXITED", 0)];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   expect(await screen.findByRole("button", { name: "Stop" })).toBeInTheDocument();
   expect(screen.queryByText("No active terminal")).toBeNull();
   expect(written).toContain("hello");
   expect(calls.find((c) => c.cmd === "attach_session")?.args).toMatchObject({ id: "s2" });
   const details = screen.getByRole("banner", { name: "Session details" });
-  expect(within(details).getByText("/src/real-repo")).toBeVisible();
-  expect(within(details).getByText("session-account")).toBeVisible();
-  expect(within(details).getByText("haiku")).toBeVisible();
+  // Folder, profile, account and model details are no longer shown in Spaces.
+  expect(within(details).queryByText("/src/real-repo")).toBeNull();
   const terminal = screen.getByLabelText("Terminal output");
   await user.click(screen.getByRole("button", { name: "History" }));
   expect(screen.getByText("Interrupted (app closed unexpectedly)")).toBeVisible();
@@ -451,13 +457,13 @@ test("sessions page re-attaches to a live session and shows history", async () =
   expect(calls.filter((c) => c.cmd === "attach_session")).toHaveLength(1);
   // Active choice is full-contrast text while running, not disabled selects.
   expect(screen.getByRole("tab", { name: "Claude Code · Repo" })).toBeInTheDocument();
-  expect(screen.queryByRole("combobox")).toBeNull();
+  expect(within(screen.getByRole("main")).queryByRole("combobox")).toBeNull();
   expect(screen.getByRole("button", { name: /Stop/ })).toBeEnabled();
   // The running session stays visible from other pages and links back to Sessions.
   await user.click(screen.getByRole("button", { name: "Overview" }));
   const indicator = screen.getByRole("button", { name: "Idle, last active <1m ago · Claude Code · session-account · Repo" });
   await user.click(indicator);
-  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
 });
 
 test("reports agent activity and sends one completion toast while another page is open", async () => {
@@ -495,7 +501,7 @@ test("reports agent activity and sends one completion toast while another page i
   screenOutput("Done.\n❯ ");
   expect(screen.getAllByRole("region", { name: "Agent completion" })).toHaveLength(1);
   await user.click(within(toast).getByRole("button", { name: "Open session" }));
-  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
   expect(screen.queryByRole("region", { name: "Agent completion" })).toBeNull();
 
   screenOutput("✻ Thinking… (2s · esc to interrupt)\n❯ ");
@@ -517,13 +523,13 @@ test("a new terminal tab opens a plain shell; starting an agent keeps the shell 
   profiles = [profile];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   await screen.findByRole("region", { name: "Split terminal pane" });
   await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "w1", cwd: null }));
   expect(screen.queryByText("No active terminal")).toBeNull();
   expect(await screen.findByRole("tab", { name: "sub" })).toBeInTheDocument();
 
-  await user.click(screen.getByRole("button", { name: "Start session" }));
+  await user.click(screen.getByRole("button", { name: "Start agent" }));
   const dialog = await screen.findByRole("dialog", { name: "Start session" });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
   await user.click(within(dialog).getByRole("button", { name: "Start" }));
@@ -538,7 +544,7 @@ test("shells re-attach after a webview reload instead of starting again", async 
   workspaces = [{ ...folderWs }];
   profiles = [profile];
   const first = render(<App />);
-  await userEvent.setup().click(screen.getByRole("button", { name: "Terminal" }));
+  await userEvent.setup().click(screen.getByRole("button", { name: "Spaces" }));
   await waitFor(() => expect(sessionStorage.getItem("orkivo.shells.first")).toContain('"sid":"shell-1"'));
   // A reload keeps sessionStorage but runs no React cleanup; simulate it by restoring the snapshot after unmount.
   const snapshot = Object.fromEntries(Object.keys(sessionStorage).map((key) => [key, sessionStorage.getItem(key)!]));
@@ -547,10 +553,49 @@ test("shells re-attach after a webview reload instead of starting again", async 
   calls = [];
 
   render(<App />);
-  await userEvent.setup().click(screen.getByRole("button", { name: "Terminal" }));
+  await userEvent.setup().click(screen.getByRole("button", { name: "Spaces" }));
   await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ cmd: "attach_session", args: expect.objectContaining({ id: "shell-1" }) })));
   expect(calls.some((c) => c.cmd === "start_shell")).toBe(false);
   expect(screen.getByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
+});
+
+test("SSH hosts appear under Spaces and open remote shell tabs", async () => {
+  workspaces = [{ ...folderWs }];
+  const user = userEvent.setup();
+  render(<App />);
+  const spaces = screen.getByRole("list", { name: "Spaces" });
+  await user.click(within(spaces).getByRole("button", { name: "Add host" }));
+  const dialog = await screen.findByRole("dialog", { name: "SSH hosts" });
+  await user.type(within(dialog).getByLabelText("Host name"), "vps");
+  await user.type(within(dialog).getByLabelText("SSH destination"), "me@vps.example");
+  await user.type(within(dialog).getByLabelText("Port"), "2222");
+  await user.click(within(dialog).getByRole("button", { name: "Add host" }));
+  expect(calls).toContainEqual({ cmd: "add_ssh_host", args: { name: "vps", destination: "me@vps.example", port: 2222 } });
+  await user.keyboard("{Escape}");
+
+  await user.click(await within(spaces).findByRole("button", { name: "vps" }));
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ cmd: "start_shell", args: expect.objectContaining({ hostId: "h1" }) })));
+  expect(await screen.findByRole("tab", { name: "vps" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Start agent" })).toBeNull();
+  // Local keeps its own tabs.
+  await user.click(within(spaces).getByRole("button", { name: "Local" }));
+  expect(screen.queryByRole("tab", { name: "vps" })).toBeNull();
+});
+
+test("sidebar search finds pages, settings and workspaces", async () => {
+  workspaces = [{ ...folderWs }];
+  const user = userEvent.setup();
+  render(<App />);
+  const search = screen.getByRole("combobox", { name: "Search" });
+  await user.click(search);
+  await user.type(search, "plug");
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("tab", { name: "Plugins" })).toHaveAttribute("aria-selected", "true");
+  await user.type(search, "repo");
+  expect(await screen.findByRole("option", { name: /Repo/ })).toBeInTheDocument();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ cmd: "start_shell", args: expect.objectContaining({ workspaceId: "w1" }) })));
 });
 
 test("changed executable on start offers re-confirmation", async () => {
@@ -559,8 +604,8 @@ test("changed executable on start offers re-confirmation", async () => {
   startError = { code: "EXECUTABLE_CHANGED", message: "executable changed since it was confirmed; confirm it again" };
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
-  const startBtn = await screen.findByRole("button", { name: "Start session" });
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
+  const startBtn = await screen.findByRole("button", { name: "Start agent" });
   await vi.waitFor(() => expect(startBtn).toBeEnabled());
   await user.click(startBtn);
   const dialog = await screen.findByRole("dialog", { name: "Start session" });
@@ -579,7 +624,7 @@ test("provider update on PATH is surfaced and can be adopted", async () => {
   render(<App />);
   await openSettings("Accounts");
   expect(await screen.findByText(/PATH now resolves to \/v\/2 \(likely an update\). Re-confirm/)).toBeInTheDocument();
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   await user.click(await screen.findByRole("button", { name: "Use new version" }));
   expect(await screen.findByText("Re-confirmed /real/claude. Start the session again.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Use new version" })).toBeNull();
@@ -615,12 +660,12 @@ test("sessions show details and state without inline selectors", async () => {
   sessions = [rec("s0", "FAILED")];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   const details = screen.getByRole("banner", { name: "Session details" });
-  expect(await within(details).findByText("/src/repo")).toBeVisible();
-  expect(within(details).getByText("Claude Code")).toBeVisible();
+  expect(await within(details).findByRole("button", { name: "Start agent" })).toBeVisible();
+  expect(within(details).queryByText("Claude Code")).toBeNull();
   const setup = screen.getByRole("region", { name: "Session setup" });
-  expect(within(setup).getByText("Not started")).toBeVisible();
+  expect(within(setup).queryByText("Not started")).toBeNull();
   expect(within(setup).queryByRole("combobox")).toBeNull();
   // No agent yet: the tab is a plain shell.
   expect(await screen.findByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
@@ -628,10 +673,10 @@ test("sessions show details and state without inline selectors", async () => {
   await user.click(screen.getByRole("button", { name: "History" }));
   expect(screen.getByText("Failed")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Close history" }));
-  expect(screen.getByRole("button", { name: "Start session" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Start agent" })).toBeEnabled();
   expect(screen.queryByRole("button", { name: "New session" })).toBeNull();
   expect(calls.some((c) => c.cmd === "start_session")).toBe(false);
-  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
 });
 
 const ws2 = { id: "w2", name: "Other", rootPath: "/src/other", category: null, createdAt: "", updatedAt: "" };
@@ -640,10 +685,10 @@ test("shows the running version and installs an available update only on request
   appRelease = { version: "0.1.0", canInstall: true };
   const user = userEvent.setup();
   render(<App />);
-  const nav = screen.getByRole("navigation", { name: "Main" });
-  expect(await within(nav).findByText("v0.0.1")).toBeVisible();
+  const header = screen.getByRole("banner", { name: "Page header" });
+  expect(await within(header).findByText("v0.0.1")).toBeVisible();
   const toast = await screen.findByRole("region", { name: "Orkivo update" });
-  expect(nav).not.toContainElement(toast);
+  expect(header).not.toContainElement(toast);
   expect(within(toast).getByText("Orkivo v0.1.0 available")).toBeVisible();
   expect(calls.some((call) => call.cmd === "install_app_update")).toBe(false);
   await user.click(screen.getByRole("button", { name: "Update now" }));
@@ -702,7 +747,7 @@ test("Office switches at local day and night boundaries independently of the app
   }
 });
 
-test("clicking a workspace in Office opens the launch modal and Start launches that workspace", async () => {
+test("clicking a workspace in Office opens a terminal in that workspace, not an agent", async () => {
   workspaces = [folderWs, ws2];
   profiles = [profile];
   const user = userEvent.setup();
@@ -710,19 +755,10 @@ test("clicking a workspace in Office opens the launch modal and Start launches t
   await user.type(await screen.findByRole("searchbox", { name: "Find workspace" }), "other");
   expect(screen.queryByRole("button", { name: /^Repo/ })).toBeNull();
   await user.click(screen.getByRole("button", { name: /^Other/ }));
-  const modal = await screen.findByRole("dialog", { name: "Start session" });
-  expect(within(modal).getByText("Other")).toBeVisible();
-  expect(await within(modal).findByLabelText("Account")).toHaveValue("a1");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
+  await waitFor(() => expect(calls).toContainEqual(expect.objectContaining({ cmd: "start_shell", args: expect.objectContaining({ workspaceId: "w2" }) })));
+  expect(screen.queryByRole("dialog", { name: "Start session" })).toBeNull();
   expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
-  expect(within(modal).queryByRole("checkbox", { name: /Collect Claude usage/ })).toBeNull();
-  await waitFor(() => expect(within(modal).getByLabelText("Model")).toBeEnabled());
-  await user.selectOptions(within(modal).getByLabelText("Model"), "haiku");
-  await user.click(within(modal).getByRole("button", { name: "Start" }));
-  await waitFor(() => expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({
-    workspaceId: "w2", profileId: "p1", launch: { model: "haiku", collectClaudeUsage: true },
-  }));
-  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
-  expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
 });
 
 test("workspace session modal preselects the default account and model and launches on Start", async () => {
@@ -732,10 +768,10 @@ test("workspace session modal preselects the default account and model and launc
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
   await screen.findByText("/src/other");
-  expect(screen.getAllByRole("button", { name: "Start session" })).toHaveLength(2);
+  expect(screen.getAllByRole("button", { name: /^New agent in/ })).toHaveLength(2);
   expect(screen.getByText(/Terminal sessions need a folder/)).toBeInTheDocument();
 
-  await user.click(screen.getAllByRole("button", { name: "Start session" })[1]);
+  await user.click(screen.getAllByRole("button", { name: /^New agent in/ })[1]);
   let modal = await screen.findByRole("dialog", { name: "Start session" });
   expect(await within(modal).findByLabelText("Account")).toHaveValue("a1");
   const model = within(modal).getByRole<HTMLSelectElement>("combobox", { name: "Model" });
@@ -745,21 +781,25 @@ test("workspace session modal preselects the default account and model and launc
   expect(screen.queryByRole("dialog", { name: "Start session" })).toBeNull();
   expect(calls.some((call) => call.cmd === "start_session")).toBe(false);
 
-  await user.click(screen.getAllByRole("button", { name: "Start session" })[1]);
+  await user.click(screen.getAllByRole("button", { name: /^New agent in/ })[1]);
   modal = await screen.findByRole("dialog", { name: "Start session" });
   await user.click(await within(modal).findByRole("button", { name: "Start" }));
-  expect(screen.getByRole("button", { name: "Terminal" })).toHaveAttribute("aria-current", "page");
+  expect(screen.getByRole("button", { name: "Spaces" })).toHaveAttribute("aria-current", "page");
   await waitFor(() => expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1));
   expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({
     workspaceId: "w2", profileId: "p1", launch: { configDir: "/home/u/claude-work", model: "opus" },
   });
   const details = await screen.findByRole("banner", { name: "Session details" });
-  for (const text of ["Other", "/src/other", "Claude Code", "work", "opus"]) {
-    expect(within(details).getByText(text)).toBeVisible();
-  }
-  for (const name of ["Files", "Changes", "History"]) {
+  // Pane and agent controls sit left of the icon-only Files, Changes and History buttons.
+  const buttons = within(details).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
+  expect(buttons.indexOf("Stop")).toBeLessThan(buttons.indexOf("Files"));
+  expect(buttons.indexOf("Split terminal right")).toBeLessThan(buttons.indexOf("Files"));
+  for (const name of ["Files", "Changes"]) {
     expect(within(details).getByRole("button", { name })).toBeVisible();
   }
+  // History sits at the right end of the tab bar, not in the pane header.
+  expect(within(details).queryByRole("button", { name: "History" })).toBeNull();
+  expect(screen.getByRole("button", { name: "History" })).toBeVisible();
   await waitFor(() => expect(calls).toContainEqual({ cmd: "resize_session", args: { id: "s9", rows: 20, cols: 80 } }));
   await user.click(await screen.findByRole("button", { name: "Stop" }));
   expect(calls.find((call) => call.cmd === "stop_session")?.args).toEqual({ id: "s9" });
@@ -771,7 +811,7 @@ test("workspace session modal passes a selected Codex profile and model to the t
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
-  await user.click(await screen.findByRole("button", { name: "Start session" }));
+  await user.click(await screen.findByRole("button", { name: /^New agent in/ }));
   const modal = await screen.findByRole("dialog", { name: "Start session" });
   await user.selectOptions(await within(modal).findByLabelText("Provider"), "p2");
   expect(within(modal).getByLabelText("Account")).toHaveValue("c1");
@@ -785,7 +825,7 @@ test("workspace session modal passes a selected Codex profile and model to the t
     workspaceId: "w1", profileId: "p2", launch: { configDir: "/home/u/codex-cx", model: "gpt-test" },
   }));
   await user.click(screen.getByRole("button", { name: "Overview" }));
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   expect(calls.filter((call) => call.cmd === "start_session")).toHaveLength(1);
 });
 
@@ -794,7 +834,7 @@ test("workspace session modal links to executable confirmation when no profile i
   const user = userEvent.setup();
   render(<App />);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
-  await user.click(await screen.findByRole("button", { name: "Start session" }));
+  await user.click(await screen.findByRole("button", { name: /^New agent in/ }));
   const modal = await screen.findByRole("dialog", { name: "Start session" });
   expect(await within(modal).findByText("No provider confirmed yet.")).toBeVisible();
   expect(within(modal).getByRole("button", { name: "Start" })).toBeDisabled();
@@ -811,7 +851,7 @@ test("a start request for another workspace never interrupts the running session
   const user = userEvent.setup();
   render(<StrictMode><App /></StrictMode>);
   await user.click(screen.getByRole("button", { name: "Workspaces" }));
-  await user.click((await screen.findAllByRole("button", { name: "Start session" }))[1]);
+  await user.click((await screen.findAllByRole("button", { name: /^New agent in/ }))[1]);
   const modal = await screen.findByRole("dialog", { name: "Start session" });
   await within(modal).findByLabelText("Account");
   expect(calls.some((call) => call.cmd === "stop_session" || call.cmd === "start_session")).toBe(false);
@@ -833,12 +873,13 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   workspaces = [folderWs];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   await user.click(await screen.findByRole("button", { name: "Files" }));
   expect(await screen.findByRole("dialog", { name: "Workspace files" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: "docs" }));
   expect(await screen.findByText("note.md")).toBeVisible();
-  expect(calls).toContainEqual({ cmd: "list_workspace_files", args: { workspaceId: "w1", path: "docs" } });
+  // Files follow the active pane: the tab's plain shell.
+  expect(calls).toContainEqual({ cmd: "list_workspace_files", args: expect.objectContaining({ workspaceId: "w1", path: "docs" }) });
   await user.click(screen.getByRole("button", { name: "View note.md" }));
   expect(await screen.findByLabelText("Contents of docs/note.md")).toHaveTextContent("1# Note2hello");
 
@@ -847,7 +888,7 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   expect(await screen.findByRole("dialog", { name: "Workspace changes" })).toBeVisible();
   await user.click(await screen.findByRole("button", { name: /docs\/note.md/ }));
   expect(await screen.findByLabelText("Diff")).toHaveTextContent("-old+new");
-  expect(calls).toContainEqual({ cmd: "workspace_change_diff", args: { workspaceId: "w1", path: "docs/note.md" } });
+  expect(calls).toContainEqual({ cmd: "workspace_change_diff", args: expect.objectContaining({ workspaceId: "w1", path: "docs/note.md" }) });
 });
 
 test("splits open new shells in the selected pane's folder, also from the right-click menu", async () => {
@@ -856,7 +897,7 @@ test("splits open new shells in the selected pane's folder, also from the right-
   sessions = [rec("s2", "RUNNING")];
   const user = userEvent.setup();
   render(<App />);
-  await user.click(screen.getByRole("button", { name: "Terminal" }));
+  await user.click(screen.getByRole("button", { name: "Spaces" }));
   await screen.findByRole("button", { name: "Stop" });
   expect(screen.queryByText("Running")).toBeNull();
   expect(await screen.findByTitle("Git branch: main")).toBeVisible();
@@ -864,6 +905,8 @@ test("splits open new shells in the selected pane's folder, also from the right-
   await user.click(screen.getByRole("button", { name: "Split terminal right" }));
   await waitFor(() => expect(screen.getAllByRole("region", { name: "Split terminal pane" })).toHaveLength(1));
   expect(calls).toContainEqual({ cmd: "session_cwd", args: { id: "s2" } });
+  // The branch follows the selected pane (the new shell).
+  expect(await screen.findByTitle("Git branch: feature")).toBeVisible();
   await waitFor(() => expect(calls.find((c) => c.cmd === "start_shell")?.args).toMatchObject({ workspaceId: "w1", cwd: "/repo/sub" }));
 
   fireEvent.contextMenu(screen.getAllByRole("region", { name: "Split terminal pane" })[0]);

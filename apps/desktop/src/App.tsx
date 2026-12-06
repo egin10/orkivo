@@ -2,18 +2,19 @@ import finishedSound from "./agent-finished.wav";
 import askingSound from "./agent-asking.wav";
 import { Tabs } from "@base-ui/react/tabs";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ChartNoAxesColumn, Folder, FolderOpen, Moon, Play, Settings as SettingsIcon, Sun } from "lucide-react";
+import { Bot, FolderKanban, LayoutDashboard, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertDialog, AlertDialogContent, Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type Workspace } from "@/ipc";
+import { api, errorMessage, type ConnectionProfile, type ProviderStatus, type SshHost, type Workspace } from "@/ipc";
 import { AccountUsage } from "@/AccountUsage";
 import { StartWorkspaceSession, type SessionLaunch } from "@/SessionSetup";
 import { Workbench } from "@/Workbench";
 import { Plugins, Skills } from "@/Extensions";
 import { Accounts } from "@/Accounts";
+import { SearchBox, type SearchItem } from "@/Search";
 import { Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
 import { AppUpdates } from "@/AppUpdates";
 import { Office } from "@/Office";
@@ -25,9 +26,10 @@ import type { LiveSession, SessionRequest } from "@/Terminal";
 const SECTIONS = [
   "Overview",
   "Workspaces",
-  "Terminal",
+  "Spaces",
 ] as const;
-type Section = (typeof SECTIONS)[number] | "Settings" | "Usage";
+const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Spaces: SquareTerminal } as const;
+type Section = (typeof SECTIONS)[number] | "Settings";
 const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "General"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
@@ -53,6 +55,12 @@ export default function App() {
     } else setSection(page);
   }, []);
   const [dark, toggleTheme] = useTheme();
+  // Spaces: "" = this computer, otherwise an SSH host id.
+  const [space, setSpace] = useState("");
+  const [hosts, setHosts] = useState<SshHost[]>();
+  const reloadHosts = useCallback(() => void api.listSshHosts().then(setHosts, () => setHosts([])), []);
+  useEffect(reloadHosts, [reloadHosts]);
+  const [searchWorkspaces, setSearchWorkspaces] = useState<Workspace[]>([]);
   const [live, setLive] = useState<Record<string, LiveSession>>({});
   const [launchWorkspace, setLaunchWorkspace] = useState<Workspace | null>(null);
   const previousLive = useRef<Record<string, LiveSession>>({});
@@ -81,53 +89,98 @@ export default function App() {
   const dismissNotification = useCallback((id: string) => {
     setNotifications((current) => current.filter((notification) => notification.id !== id));
   }, []);
-  const isSessions = section === "Terminal";
+  const isSessions = section === "Spaces";
   const [terminalFocus, setTerminalFocus] = useState<{ key: string } | null>(null);
   const openTerminal = (key: string) => {
+    setSpace("");
     setTerminalFocus({ key });
-    setSection("Terminal");
+    setSection("Spaces");
   };
   const [sessionRequest, setSessionRequest] = useState<SessionRequest | null>(null);
   const openSession = (workspaceId: string, selection?: SessionLaunch) => {
+    setSpace("");
     setSessionRequest((r) => ({ workspaceId, selection, n: (r?.n ?? 0) + 1 }));
-    setSection("Terminal");
+    setSection("Spaces");
   };
+  /** Opens a new tab with a plain shell in the workspace folder. */
+  const openShell = (workspace: Workspace) => {
+    setSpace("");
+    setSessionRequest((r) => ({ workspaceId: workspace.id, shell: true, n: (r?.n ?? 0) + 1 }));
+    setSection("Spaces");
+  };
+  const searchItems: SearchItem[] = [
+    ...SECTIONS.map((page) => {
+      const Icon = SECTION_ICONS[page];
+      return { id: `page-${page}`, label: page, kind: "Page", icon: <Icon />, run: () => { if (page === "Spaces") setSpace(""); setSection(page); } };
+    }),
+    ...SETTINGS_TABS.map((tab) => ({
+      id: `settings-${tab}`, label: tab, kind: "Settings", icon: <SettingsIcon />,
+      run: () => { setSettingsTab(tab); setSection("Settings"); },
+    })),
+    ...Object.entries(live).map(([key, agent]) => ({
+      id: `agent-${key}`, label: [agent.workspace, agent.account].filter(Boolean).join(" – "), kind: "Agent", icon: <Bot />,
+      run: () => openTerminal(key),
+    })),
+    ...searchWorkspaces.filter((w) => w.rootPath).map((w) => ({
+      id: `ws-${w.id}`, label: w.name, kind: "Workspace", icon: <SquareTerminal />, run: () => openShell(w),
+    })),
+    { id: "space-local", label: "Local", kind: "Space", icon: <Monitor />, run: () => { setSpace(""); setSection("Spaces"); } },
+    ...(hosts ?? []).map((host) => ({
+      id: `host-${host.id}`, label: host.name, kind: "SSH host", icon: <Server />,
+      run: () => { setSpace(host.id); setSection("Spaces"); },
+    })),
+  ];
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
-      <nav aria-label="Main" className="flex w-52 shrink-0 flex-col gap-1 overflow-hidden border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground [&_.text-sm]:text-[12px] [&_.text-xs]:text-[11px] [&_button_svg:not([class*='size-'])]:size-3.5">
-        <div className="office-sky office-brand mb-3 font-heading text-lg font-bold tracking-widest">
-          <div className="office-skyline" aria-hidden="true"><span /><span /><span /></div>
-          <div className="relative flex items-center gap-2.5">
-            <span aria-hidden="true" className="orkivo-mark">
-              {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
-            </span>
-            <span>Orkivo</span>
-          </div>
-          <AppUpdates sessionActive={Object.keys(live).length > 0} toastRoot={toastRoot} />
-        </div>
-        {SECTIONS.map((s) => (
-          <Button
-            key={s}
-            variant="ghost"
-            // Active page: tinted background, bold label and a brand bar (not colour alone).
-            className="shrink-0 justify-start aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold aria-[current=page]:shadow-[inset_4px_0_0_var(--brand)]"
-            aria-current={s === section ? "page" : undefined}
-            onClick={() => setSection(s)}
-          >
-            {s}
-          </Button>
-        ))}
+      <nav aria-label="Main" className="flex w-36 shrink-0 flex-col gap-1 overflow-hidden border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground [&_.text-sm]:text-[12px] [&_.text-xs]:text-[11px] [&_button_svg:not([class*='size-'])]:size-3.5">
+        <SearchBox items={searchItems} onOpen={() => void api.listWorkspaces().then(setSearchWorkspaces, () => {})} />
+        <ul aria-label="Pages" className="flex shrink-0 flex-col gap-0.5">
+          {SECTIONS.map((s) => {
+            const Icon = SECTION_ICONS[s];
+            return (
+              <li key={s}>
+                <Button
+                  variant="ghost"
+                  title={s}
+                  // Active page: tinted background, bold label and a brand bar (not colour alone).
+                  className="h-7 w-full justify-start gap-2 px-2 aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold aria-[current=page]:shadow-[inset_3px_0_0_var(--brand)]"
+                  aria-current={s === section && (s !== "Spaces" || space === "") ? "page" : undefined}
+                  onClick={() => { if (s === "Spaces") setSpace(""); setSection(s); }}
+                >
+                  <Icon aria-hidden /> {s}
+                </Button>
+                {s === "Spaces" && (
+                  <ul aria-label="Spaces" className="ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-1">
+                    <li>
+                      <Button variant="ghost" title="This computer" className="h-6 w-full justify-start gap-1.5 px-2 aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold"
+                        aria-current={section === "Spaces" && space === "" ? "page" : undefined}
+                        onClick={() => { setSpace(""); setSection("Spaces"); }}>
+                        <Monitor aria-hidden /> Local
+                      </Button>
+                    </li>
+                    {hosts?.map((host) => (
+                      <li key={host.id}>
+                        <Button variant="ghost" title={`ssh ${host.destination}${host.port ? ` -p ${host.port}` : ""}`}
+                          className="h-6 w-full justify-start gap-1.5 px-2 aria-[current=page]:bg-sidebar-accent aria-[current=page]:font-semibold"
+                          aria-current={section === "Spaces" && space === host.id ? "page" : undefined}
+                          onClick={() => { setSpace(host.id); setSection("Spaces"); }}>
+                          <Server aria-hidden /> <span className="truncate">{host.name}</span>
+                        </Button>
+                      </li>
+                    ))}
+                    <li><HostsDialog hosts={hosts ?? []} onChange={reloadHosts} /></li>
+                  </ul>
+                )}
+              </li>
+            );
+          })}
+        </ul>
         <Agents live={live} onSession={openTerminal} />
         <div className="flex shrink-0 items-center gap-1 border-t-2 border-sidebar-border pt-2">
           <Button variant="ghost" size="icon" aria-label="Settings" title="Settings"
             className="aria-[current=page]:bg-sidebar-accent"
             aria-current={section === "Settings" ? "page" : undefined} onClick={() => setSection("Settings")}>
             <SettingsIcon aria-hidden />
-          </Button>
-          <Button variant="ghost" size="icon" aria-label="Usage" title="Usage"
-            className="aria-[current=page]:bg-sidebar-accent"
-            aria-current={section === "Usage" ? "page" : undefined} onClick={() => setSection("Usage")}>
-            <ChartNoAxesColumn aria-hidden />
           </Button>
           <Button variant="ghost" size="icon" aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             title={dark ? "Light mode" : "Dark mode"} onClick={toggleTheme}>
@@ -136,20 +189,31 @@ export default function App() {
         </div>
       </nav>
       <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${isSessions ? "p-3" : "p-6"}`}>
-        <h1 className={isSessions ? "sr-only" : "mb-4 shrink-0 border-b-2 border-border pb-3 font-heading text-2xl font-semibold"}>{section}</h1>
+        {/* Page header with the Orkivo banner on the right, on the Orkivo sky background. */}
+        <header aria-label="Page header" className={`office-sky office-brand flex shrink-0 items-center justify-between gap-3 ${isSessions ? "mb-3" : "mb-4"}`}>
+          <div className="office-skyline" aria-hidden="true"><span /><span /><span /><span /></div>
+          <h1 className="relative font-heading text-xl font-semibold">{section}</h1>
+          <div className="relative flex flex-col items-end font-heading text-lg font-bold tracking-widest">
+            <div className="flex items-center gap-2.5">
+              <span aria-hidden="true" className="orkivo-mark">
+                {Array.from({ length: 9 }, (_, index) => <span key={index} />)}
+              </span>
+              <span>Orkivo</span>
+            </div>
+            <AppUpdates sessionActive={Object.keys(live).length > 0} toastRoot={toastRoot} />
+          </div>
+        </header>
         {section === "Overview" && (
-          <Office live={live} onSession={openTerminal} onWorkspace={setLaunchWorkspace} onManage={() => setSection("Workspaces")}>
+          <Office live={live} onSession={openTerminal} onWorkspace={openShell} onManage={() => setSection("Workspaces")}>
             <AccountUsage live={live}
-              onSession={openTerminal} onDetails={() => setSection("Usage")} />
+              onSession={openTerminal} />
           </Office>
         )}
-        {section === "Workspaces" && <Workspaces onStartSession={setLaunchWorkspace} />}
+        {section === "Workspaces" && <Workspaces onStartSession={setLaunchWorkspace} onTerminal={openShell} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
-        <Workbench kind="terminal" visible={section === "Terminal"} onLive={receiveLive} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate} />
+        <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
+          space={space} hosts={hosts} />
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
-        {section === "Usage" && (
-          <AccountUsage details live={live} onSession={openTerminal} />
-        )}
         {!isSessions && (
           <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-border pt-2 font-mono text-xs text-muted-foreground">
             <span>Local machine</span>
@@ -242,6 +306,54 @@ function Providers() {
   );
 }
 
+/** Add or remove SSH hosts. Orkivo stores only the target; `ssh` handles keys and host verification. */
+function HostsDialog({ hosts, onChange }: { hosts: SshHost[]; onChange: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [destination, setDestination] = useState("");
+  const [port, setPort] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const add = (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    api.addSshHost(name.trim(), destination.trim(), port.trim() ? Number(port) : null).then(
+      () => { setName(""); setDestination(""); setPort(""); onChange(); },
+      (failure) => setError(errorMessage(failure)),
+    );
+  };
+  const remove = (id: string) => api.removeSshHost(id).then(onChange, (failure) => setError(errorMessage(failure)));
+  return (
+    <Dialog.Root open={open} onOpenChange={(next) => { setOpen(next); setError(null); }}>
+      <Dialog.Trigger render={<Button variant="ghost" title="Add an SSH host"
+        className="h-6 w-full justify-start gap-1.5 px-2 text-muted-foreground" />}>
+        <Plus aria-hidden /> Add host
+      </Dialog.Trigger>
+      <DialogContent title="SSH hosts" description="Remote spaces open with your system ssh, so keys, passwords and ~/.ssh/config work as usual. Orkivo stores only the host name and port.">
+        <form onSubmit={add} aria-label="Add SSH host" className="flex flex-col gap-2">
+          <Input aria-label="Host name" placeholder="vps" value={name} onChange={(e) => setName(e.target.value)} />
+          <Input aria-label="SSH destination" placeholder="user@example.com or ssh-config alias" value={destination} onChange={(e) => setDestination(e.target.value)} />
+          <Input aria-label="Port" placeholder="Port (optional, default 22)" inputMode="numeric" value={port} onChange={(e) => setPort(e.target.value)} />
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+          <Button type="submit" disabled={!name.trim() || !destination.trim()}><Plus aria-hidden /> Add host</Button>
+        </form>
+        {hosts.length > 0 && (
+          <ul aria-label="SSH hosts" className="mt-3 flex flex-col gap-1 border-t pt-3">
+            {hosts.map((host) => (
+              <li key={host.id} className="flex items-center gap-2 text-sm">
+                <Server aria-hidden className="size-4 shrink-0" />
+                <span className="font-medium">{host.name}</span>
+                <span className="mr-auto truncate font-mono text-xs text-muted-foreground">{host.destination}{host.port ? `:${host.port}` : ""}</span>
+                <Button variant="ghost" size="icon" aria-label={`Remove ${host.name}`} title="Remove host (closes its tabs)"
+                  onClick={() => void remove(host.id)}><Trash2 aria-hidden /></Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </DialogContent>
+    </Dialog.Root>
+  );
+}
+
 function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) => void }) {
   return (
     <Tabs.Root value={tab} onValueChange={(value) => onTab(value as SettingsTab)} className="flex min-h-0 flex-1 flex-col gap-3">
@@ -266,7 +378,7 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
   );
 }
 
-function Workspaces({ onStartSession }: { onStartSession: (workspace: Workspace) => void }) {
+function Workspaces({ onStartSession, onTerminal }: { onStartSession: (workspace: Workspace) => void; onTerminal: (workspace: Workspace) => void }) {
   const [items, setItems] = useState<Workspace[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -333,11 +445,12 @@ function Workspaces({ onStartSession }: { onStartSession: (workspace: Workspace)
                 </div>
               )}
             </div>
-            {w.rootPath && (
-              <Button size="sm" onClick={() => onStartSession(w)}>
-                <Play /> Start session
-              </Button>
-            )}
+            {w.rootPath && <>
+              <Button variant="outline" size="icon" aria-label={`Open terminal in ${w.name}`} title="Open terminal"
+                onClick={() => onTerminal(w)}><SquareTerminal aria-hidden /></Button>
+              <Button size="icon" aria-label={`New agent in ${w.name}`} title="New agent"
+                onClick={() => onStartSession(w)}><Bot aria-hidden /></Button>
+            </>}
             <RenameWorkspace w={w} onDone={reload} />
             <RemoveWorkspace w={w} onDone={reload} />
           </li>
@@ -357,7 +470,7 @@ function RenameWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
   };
   return (
     <Dialog.Root open={open} onOpenChange={(o) => (setOpen(o), o && (setName(w.name), setError(null)))}>
-      <Dialog.Trigger render={<Button variant="outline" size="sm" />}>Rename</Dialog.Trigger>
+      <Dialog.Trigger render={<Button variant="outline" size="icon" aria-label="Rename" title="Rename" />}><Pencil aria-hidden /></Dialog.Trigger>
       <DialogContent title="Rename workspace" description={`Current name: ${w.name}`}>
         <form onSubmit={submit} className="flex flex-col gap-3">
           <Input aria-label="New name" value={name} onChange={(e) => setName(e.target.value)} />
@@ -379,7 +492,7 @@ function RemoveWorkspace({ w, onDone }: { w: Workspace; onDone: () => void }) {
     api.deleteWorkspace(w.id).then(() => (setOpen(false), onDone()), (e) => setError(errorMessage(e)));
   return (
     <AlertDialog.Root open={open} onOpenChange={(o) => (setOpen(o), setError(null))}>
-      <AlertDialog.Trigger render={<Button variant="destructive" size="sm" />}>Remove</AlertDialog.Trigger>
+      <AlertDialog.Trigger render={<Button variant="destructive" size="icon" aria-label="Remove" title="Remove" />}><Trash2 aria-hidden /></AlertDialog.Trigger>
       <AlertDialogContent
         title={`Remove “${w.name}”?`}
         description={`Its conversations and session history are removed from Orkivo. Files${w.rootPath ? ` in ${w.rootPath}` : ""} are not touched.`}

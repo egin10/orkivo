@@ -366,15 +366,22 @@ async fn start_session(
 
 /// A plain shell for a split pane, started in `cwd` or the workspace folder.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri injects state; the IPC arguments are flat by design.
 async fn start_shell(
     store: State<'_, Store>,
     sup: State<'_, Sup>,
     workspace_id: String,
     cwd: Option<String>,
+    host_id: Option<String>,
     rows: u16,
     cols: u16,
     on_event: Channel<InvokeResponseBody>,
 ) -> R<String> {
+    // A pane on an SSH host runs `ssh` instead of a local shell.
+    if let Some(host_id) = host_id {
+        let host = store.get_ssh_host(&host_id).await?;
+        return Ok(sup.start_ssh(&host, rows, cols, channel_sink(on_event))?);
+    }
     let cwd = match cwd {
         Some(cwd) => cwd,
         None => workspace_folder(&store, &workspace_id).await?,
@@ -382,10 +389,38 @@ async fn start_shell(
     Ok(sup.start_shell(&cwd, rows, cols, channel_sink(on_event))?)
 }
 
+#[tauri::command]
+async fn list_ssh_hosts(store: State<'_, Store>) -> R<Vec<orkivo_core::ssh_hosts::SshHost>> {
+    Ok(store.list_ssh_hosts().await?)
+}
+
+#[tauri::command]
+async fn add_ssh_host(
+    store: State<'_, Store>,
+    name: String,
+    destination: String,
+    port: Option<i64>,
+) -> R<orkivo_core::ssh_hosts::SshHost> {
+    Ok(store.add_ssh_host(&name, &destination, port).await?)
+}
+
+/// Forgets the host only; panes already open stay until closed.
+#[tauri::command]
+async fn remove_ssh_host(store: State<'_, Store>, id: String) -> R<()> {
+    Ok(store.remove_ssh_host(&id).await?)
+}
+
 /// Called once per page load: stops shells from a previous page that no tab re-attaches.
 #[tauri::command]
 fn stop_orphan_shells(sup: State<'_, Sup>, keep: Vec<String>) -> usize {
     sup.stop_shells(&keep)
+}
+
+/// Git branch of a live pane's current folder (follows `cd` on Linux).
+#[tauri::command]
+async fn session_branch(sup: State<'_, Sup>, id: String) -> R<Option<String>> {
+    let cwd = sup.cwd(&id)?;
+    Ok(workspace_inspector::current_branch(&cwd).await?)
 }
 
 #[tauri::command]
@@ -961,6 +996,19 @@ async fn list_sessions(sup: State<'_, Sup>) -> R<Vec<SessionRecord>> {
     Ok(sup.list_sessions(100).await?)
 }
 
+/// Folder the Files/Changes tools inspect: the selected pane's current folder when given, else the workspace folder.
+async fn inspect_root(
+    store: &Store,
+    sup: &Sup,
+    workspace_id: &str,
+    session_id: Option<&str>,
+) -> Result<String, orkivo_core::Error> {
+    match session_id {
+        Some(id) => sup.cwd(id),
+        None => workspace_folder(store, workspace_id).await,
+    }
+}
+
 async fn workspace_folder(store: &Store, workspace_id: &str) -> Result<String, orkivo_core::Error> {
     store
         .get_workspace(workspace_id)
@@ -972,10 +1020,12 @@ async fn workspace_folder(store: &Store, workspace_id: &str) -> Result<String, o
 #[tauri::command]
 async fn list_workspace_files(
     store: State<'_, Store>,
+    sup: State<'_, Sup>,
     workspace_id: String,
+    session_id: Option<String>,
     path: String,
 ) -> R<DirectoryListing> {
-    let root = workspace_folder(&store, &workspace_id).await?;
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     let listing = tauri::async_runtime::spawn_blocking(move || {
         workspace_inspector::list_directory(&root, &path)
     })
@@ -985,18 +1035,25 @@ async fn list_workspace_files(
 }
 
 #[tauri::command]
-async fn workspace_has_git(store: State<'_, Store>, workspace_id: String) -> R<bool> {
-    let root = workspace_folder(&store, &workspace_id).await?;
+async fn workspace_has_git(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    session_id: Option<String>,
+) -> R<bool> {
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     Ok(workspace_inspector::has_git_worktree(&root).await?)
 }
 
 #[tauri::command]
 async fn preview_workspace_attachment(
     store: State<'_, Store>,
+    sup: State<'_, Sup>,
     workspace_id: String,
+    session_id: Option<String>,
     path: String,
 ) -> R<AttachmentPreview> {
-    let root = workspace_folder(&store, &workspace_id).await?;
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     let preview = tauri::async_runtime::spawn_blocking(move || {
         workspace_inspector::preview_attachment(&root, &path)
     })
@@ -1008,19 +1065,23 @@ async fn preview_workspace_attachment(
 #[tauri::command]
 async fn list_workspace_changes(
     store: State<'_, Store>,
+    sup: State<'_, Sup>,
     workspace_id: String,
+    session_id: Option<String>,
 ) -> R<Option<Vec<Change>>> {
-    let root = workspace_folder(&store, &workspace_id).await?;
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     Ok(workspace_inspector::list_changes(&root).await?)
 }
 
 #[tauri::command]
 async fn workspace_change_diff(
     store: State<'_, Store>,
+    sup: State<'_, Sup>,
     workspace_id: String,
+    session_id: Option<String>,
     path: String,
 ) -> R<String> {
-    let root = workspace_folder(&store, &workspace_id).await?;
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     Ok(workspace_inspector::change_diff(&root, &path).await?)
 }
 
@@ -1073,8 +1134,12 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         workspace_branch,
         start_shell,
         session_cwd,
+        session_branch,
         stop_orphan_shells,
         list_models,
+        list_ssh_hosts,
+        add_ssh_host,
+        remove_ssh_host,
         create_workspace,
         rename_workspace,
         delete_workspace,

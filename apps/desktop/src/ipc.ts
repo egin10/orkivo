@@ -114,6 +114,14 @@ export const PROVIDERS: { kind: ProviderKind; label: string; home: string }[] = 
   { kind: "claudeCode", label: "Claude Code", home: "~/.claude" },
   { kind: "codex", label: "Codex CLI", home: "~/.codex" },
 ];
+/** An SSH host shown under Spaces; login and host keys are handled by the system `ssh`. */
+export interface SshHost {
+  id: string;
+  name: string;
+  destination: string;
+  port: number | null;
+}
+
 /** A model offered by the provider itself (Codex `model/list`, Anthropic Models API). */
 export interface ModelInfo {
   id: string;
@@ -408,8 +416,14 @@ export const api = {
     cols: number,
     onOutput: (seq: number, data: Uint8Array) => void,
     onEvent: (e: SessionEvent) => void,
-  ) => invoke<string>("start_shell", { workspaceId, cwd, rows, cols, onEvent: sessionChannel(onOutput, onEvent) }),
+    hostId: string | null = null,
+  ) => invoke<string>("start_shell", { workspaceId, cwd, hostId, rows, cols, onEvent: sessionChannel(onOutput, onEvent) }),
+  listSshHosts: () => invoke<SshHost[]>("list_ssh_hosts"),
+  addSshHost: (name: string, destination: string, port: number | null) =>
+    invoke<SshHost>("add_ssh_host", { name, destination, port }),
+  removeSshHost: (id: string) => invoke<void>("remove_ssh_host", { id }),
   stopOrphanShells: (keep: string[]) => invoke<number>("stop_orphan_shells", { keep }),
+  sessionBranch: (id: string) => invoke<string | null>("session_branch", { id }),
   sessionCwd: (id: string) => invoke<string>("session_cwd", { id }),
   workspaceBranch: (workspaceId: string) => invoke<string | null>("workspace_branch", { workspaceId }),
   writeSessionInput: (id: string, data: string) => invoke<void>("write_session_input", { id, data }),
@@ -418,15 +432,17 @@ export const api = {
   ackSessionOutput: (id: string, total: number) => invoke<void>("ack_session_output", { id, total }),
   stopSession: (id: string) => invoke<void>("stop_session", { id }),
   pickFolder: () => invoke<string | null>("pick_folder"),
-  listWorkspaceFiles: (workspaceId: string, path: string) =>
-    invoke<WorkspaceDirectory>("list_workspace_files", { workspaceId, path }),
-  workspaceHasGit: (workspaceId: string) => invoke<boolean>("workspace_has_git", { workspaceId }),
-  previewWorkspaceAttachment: (workspaceId: string, path: string) =>
-    invoke<AttachmentPreview>("preview_workspace_attachment", { workspaceId, path }),
-  listWorkspaceChanges: (workspaceId: string) =>
-    invoke<WorkspaceChange[] | null>("list_workspace_changes", { workspaceId }),
-  workspaceChangeDiff: (workspaceId: string, path: string) =>
-    invoke<string>("workspace_change_diff", { workspaceId, path }),
+  // `sessionId`: inspect that pane's current folder instead of the workspace folder.
+  listWorkspaceFiles: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<WorkspaceDirectory>("list_workspace_files", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+  workspaceHasGit: (workspaceId: string, sessionId?: string) =>
+    invoke<boolean>("workspace_has_git", { workspaceId, ...(sessionId ? { sessionId } : {}) }),
+  previewWorkspaceAttachment: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<AttachmentPreview>("preview_workspace_attachment", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+  listWorkspaceChanges: (workspaceId: string, sessionId?: string) =>
+    invoke<WorkspaceChange[] | null>("list_workspace_changes", { workspaceId, ...(sessionId ? { sessionId } : {}) }),
+  workspaceChangeDiff: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<string>("workspace_change_diff", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   listSessions: () => invoke<SessionRecord[]>("list_sessions"),
   /** Write-only: no command returns the stored key. */
   setApiKey: (key: string) => invoke<void>("set_api_key", { key }),

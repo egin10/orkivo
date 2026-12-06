@@ -35,7 +35,7 @@ export function Agents({ live, onSession }: {
   }, []);
   return (
     <section aria-label="Agents" className="mt-auto flex min-h-0 flex-col gap-1 border-t-2 border-sidebar-border pt-2">
-      <h2 className="px-2 font-heading text-sm font-semibold">Agents</h2>
+      <h2 className="flex items-center gap-1.5 px-2 font-heading text-sm font-semibold"><Bot aria-hidden className="size-3.5" /> Agents</h2>
       {agents.length === 0 ? (
         <p className="px-2 pb-1 text-xs text-muted-foreground">No active agents</p>
       ) : (
