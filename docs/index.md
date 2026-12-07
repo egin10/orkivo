@@ -8,6 +8,8 @@ Orkivo is a local-first desktop workspace for developers who work with CLI agent
 
 > Orkivo is in Beta. Linux x64 is the tested platform; macOS and Windows build from source but are not yet validated.
 
+![Tour of Orkivo](assets/screenshots/tour.gif)
+
 ## Highlights
 
 - **Spaces**: terminal tabs on this computer or on SSH hosts, with splits, a VS Code style file and diff viewer, and the current Git branch of the active pane.
