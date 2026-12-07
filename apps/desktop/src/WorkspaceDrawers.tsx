@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Code, ExternalLink, Folder, FolderOpen, Globe, FolderTree, GitBranch, Link2, RefreshCw, Search } from "lucide-react";
+import { ArrowLeft, Code, ExternalLink, FilePlus, Folder, FolderOpen, FolderPlus, Globe, FolderTree, GitBranch, Link2, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CodeView, DiffView, FileIcon } from "@/CodeView";
 import { SideDrawer } from "@/components/ui/history-drawer";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { api, errorMessage, type AttachmentPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
 
 export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach, sessionFor }: {
@@ -97,6 +99,11 @@ function ResizeHandle({ label, value, min, max, onChange }: {
 
 type Source = { workspace: Workspace; sessionId?: string; title: string };
 
+/** Copied file or folder, shared by every Files drawer so it can be pasted into another workspace. */
+let clipboard: { workspaceId: string; sessionId?: string; path: string; name: string } | null = null;
+
+type EntryMenu = { x: number; y: number; entry: { name: string; full: string; kind: string } | null };
+
 function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: (path: string) => void }) {
   const [path, setPath] = useState("");
   const [listing, setListing] = useState<WorkspaceDirectory | null>(null);
@@ -104,6 +111,51 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
   const [open, setOpen] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [listWidth, setListWidth] = useState(LIST_MAX);
+  const [rev, setRev] = useState(0);
+  const [menu, setMenu] = useState<EntryMenu | null>(null);
+  const [creating, setCreating] = useState<{ directory: boolean; name: string } | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const [, setClip] = useState(clipboard);
+  const [notice, setNotice] = useState("");
+  const reload = () => setRev((n) => n + 1);
+  const act = (run: () => Promise<unknown>) => {
+    setMenu(null);
+    setNotice("");
+    run().then(reload, (e) => setNotice(errorMessage(e)));
+  };
+  const create = () => {
+    if (!creating?.name.trim()) return;
+    const { name, directory } = creating;
+    setCreating(null);
+    act(async () => {
+      const made = await api.createWorkspaceEntry(workspace.id, path, name.trim(), directory, sessionId);
+      if (!directory) setOpen(made);
+    });
+  };
+  const paste = (into: string) => {
+    const from = clipboard;
+    if (from) act(() => api.copyWorkspaceEntry(from, workspace.id, into, sessionId));
+  };
+  const askDelete = (entry: { name: string; full: string; kind: string }) => {
+    setMenu(null);
+    setConfirm({
+      title: `Delete ${entry.name}?`,
+      description: entry.kind === "directory"
+        ? "The folder and everything in it are deleted from disk. This cannot be undone."
+        : "The file is deleted from disk. This cannot be undone.",
+      action: "Delete",
+      run: () => act(async () => {
+        await api.deleteWorkspaceEntry(workspace.id, entry.full, sessionId);
+        if (open && (open === entry.full || open.startsWith(`${entry.full}/`))) setOpen(null);
+      }),
+    });
+  };
+  const openMenu = (e: React.MouseEvent, entry: EntryMenu["entry"]) => {
+    if (onAttach) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setMenu({ x: e.clientX, y: e.clientY, entry });
+  };
   useEffect(() => {
     let active = true;
     api.listWorkspaceFiles(workspace.id, path, sessionId).then(
@@ -111,7 +163,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
       (failure) => { if (active) setError(errorMessage(failure)); },
     );
     return () => { active = false; };
-  }, [workspace.id, path, sessionId]);
+  }, [workspace.id, path, sessionId, rev]);
   const navigate = (next: string) => {
     setListing(null);
     setError("");
@@ -126,11 +178,23 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
           <div className="flex items-center gap-2">
             <Button variant="outline" size="icon" aria-label="Parent directory" disabled={!path}
               onClick={() => navigate(path.split("/").slice(0, -1).join("/"))}><ArrowLeft aria-hidden /></Button>
-            <p className="min-w-0 truncate font-mono text-sm" title={`${title}${path ? ` / ${path}` : ""}`}>{title}{path ? ` / ${path}` : ""}</p>
+            <p className="min-w-0 flex-1 truncate font-mono text-sm" title={`${title}${path ? ` / ${path}` : ""}`}>{title}{path ? ` / ${path}` : ""}</p>
+            {!onAttach && <>
+              <Button variant="ghost" size="icon-xs" aria-label="New file" title="New file" onClick={() => setCreating({ directory: false, name: "" })}><FilePlus aria-hidden /></Button>
+              <Button variant="ghost" size="icon-xs" aria-label="New folder" title="New folder" onClick={() => setCreating({ directory: true, name: "" })}><FolderPlus aria-hidden /></Button>
+            </>}
           </div>
+          {creating && (
+            <Input autoFocus aria-label={creating.directory ? "New folder name" : "New file name"}
+              placeholder={creating.directory ? "Folder name, then Enter" : "File name, then Enter"}
+              value={creating.name} onChange={(e) => setCreating({ ...creating, name: e.target.value })}
+              onKeyDown={(e) => { if (e.key === "Enter") create(); if (e.key === "Escape") setCreating(null); }}
+              onBlur={() => { if (!creating.name.trim()) setCreating(null); }} />
+          )}
+          {notice && <p role="alert" className="text-xs text-destructive">{notice}</p>}
           <SearchField label="Search files" value={query} onChange={setQuery} />
         </div>
-        <div className="min-h-0 flex-1 overflow-auto">
+        <div className="min-h-0 flex-1 overflow-auto" onContextMenu={(e) => openMenu(e, null)}>
           {error && <p role="alert" className="p-2 text-sm text-destructive">{error}</p>}
           {!error && !listing && <p role="status" className="p-2 text-sm text-muted-foreground">Loading files…</p>}
           {listing?.entries.length === 0 && <p className="p-2 text-sm text-muted-foreground">This folder is empty.</p>}
@@ -141,7 +205,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
                 const full = path ? `${path}/${entry.name}` : entry.name;
                 const item = "w-full justify-start whitespace-nowrap";
                 return (
-                  <li key={entry.name}>
+                  <li key={entry.name} onContextMenu={(e) => openMenu(e, { name: entry.name, full, kind: entry.kind })}>
                     {entry.kind === "directory" ? (
                       <Button variant="ghost" className={item} onClick={() => navigate(full)}>
                         <Folder aria-hidden />
@@ -172,6 +236,34 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
           {listing?.truncated && <p className="p-2 text-xs text-muted-foreground">Showing up to 500 directory entries.</p>}
         </div>
       </div>
+      {menu && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
+          <div role="menu" aria-label={menu.entry ? `Actions for ${menu.entry.name}` : "Folder actions"}
+            className="fixed z-50 flex min-w-40 flex-col border-2 bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }}
+            onKeyDown={(e) => { if (e.key === "Escape") setMenu(null); }}>
+            {[
+              !menu.entry && { label: "New file", run: () => (setMenu(null), setCreating({ directory: false, name: "" })) },
+              !menu.entry && { label: "New folder", run: () => (setMenu(null), setCreating({ directory: true, name: "" })) },
+              menu.entry && { label: "Copy", run: () => {
+                clipboard = { workspaceId: workspace.id, sessionId, path: menu.entry!.full, name: menu.entry!.name };
+                setClip(clipboard);
+                setMenu(null);
+              } },
+              clipboard && (!menu.entry || menu.entry.kind === "directory") && {
+                label: `Paste ${clipboard.name}${menu.entry ? ` into ${menu.entry.name}` : ""}`,
+                run: () => paste(menu.entry ? menu.entry.full : path),
+              },
+              menu.entry && { label: "Delete…", run: () => askDelete(menu.entry!), danger: true },
+            ].filter((x): x is { label: string; run: () => void; danger?: boolean } => !!x).map((item, i) => (
+              <button key={item.label} role="menuitem" type="button" autoFocus={i === 0}
+                className={`px-2 py-1 text-left hover:bg-accent focus:bg-accent focus:outline-none ${item.danger ? "text-destructive" : ""}`}
+                onClick={item.run}>{item.label}</button>
+            ))}
+          </div>
+        </>
+      )}
+      <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
       <ResizeHandle label="Resize file list" value={listWidth} min={LIST_MIN} max={LIST_MAX} onChange={setListWidth} />
       {open
         ? <section aria-label="Selected file" className="flex min-h-0 min-w-0 flex-col"><FileContent workspace={workspace} sessionId={sessionId} title={title} path={open} /></section>

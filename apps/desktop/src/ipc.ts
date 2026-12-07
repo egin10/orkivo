@@ -478,6 +478,15 @@ export const api = {
       "list_archive_entries", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   openFilePreview: (workspaceId: string, path: string, sessionId?: string) =>
     invoke<string>("open_file_preview", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+  createWorkspaceEntry: (workspaceId: string, parent: string, name: string, directory: boolean, sessionId?: string) =>
+    invoke<string>("create_workspace_entry", { workspaceId, parent, name, directory, ...(sessionId ? { sessionId } : {}) }),
+  deleteWorkspaceEntry: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<void>("delete_workspace_entry", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+  copyWorkspaceEntry: (from: { workspaceId: string; sessionId?: string; path: string }, workspaceId: string, parent: string, sessionId?: string) =>
+    invoke<string>("copy_workspace_entry", {
+      fromWorkspaceId: from.workspaceId, fromPath: from.path, ...(from.sessionId ? { fromSessionId: from.sessionId } : {}),
+      workspaceId, parent, ...(sessionId ? { sessionId } : {}),
+    }),
   listWorkspaceFiles: (workspaceId: string, path: string, sessionId?: string) =>
     invoke<WorkspaceDirectory>("list_workspace_files", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   workspaceHasGit: (workspaceId: string, sessionId?: string) =>

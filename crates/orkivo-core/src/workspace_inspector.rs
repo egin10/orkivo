@@ -64,6 +64,169 @@ fn resolve_entry(root: &str, path: &str) -> Result<PathBuf> {
     Ok(entry)
 }
 
+/// Creates an empty file or folder `name` inside `parent` (workspace-relative, "" = root).
+/// Never overwrites: fails if something with that name exists.
+pub fn create_entry(root: &str, parent: &str, name: &str, directory: bool) -> Result<String> {
+    let bad = !(1..=255).contains(&name.len())
+        || name == "."
+        || name == ".."
+        || name.eq_ignore_ascii_case(".git")
+        || name.contains(['/', '\\', '\0']);
+    if bad {
+        return Err(Error::InvalidInput("Invalid file or folder name.".into()));
+    }
+    let dir = resolve_entry(root, parent)?;
+    if !dir.is_dir() {
+        return Err(Error::InvalidInput("Not a folder.".into()));
+    }
+    let target = dir.join(name);
+    let made = if directory {
+        std::fs::create_dir(&target)
+    } else {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map(|_| ())
+    };
+    made.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => Error::Conflict(format!("{name} already exists")),
+        _ => e.into(),
+    })?;
+    Ok(if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    })
+}
+
+const MAX_COPY_FILES: usize = 20_000;
+const MAX_COPY_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Copies a file or folder from one workspace into a folder of another (or the same) one.
+/// Links are copied as links, never followed. Never overwrites: a taken name gets " copy",
+/// " copy 2", ... Returns the new workspace-relative path.
+pub fn copy_entry(from_root: &str, from: &str, to_root: &str, to_parent: &str) -> Result<String> {
+    let rel = relative(from)?;
+    let (Some(name), Some(parent)) = (rel.file_name(), rel.parent()) else {
+        return Err(Error::InvalidInput(
+            "Choose a file or folder to copy.".into(),
+        ));
+    };
+    let parent = parent
+        .to_str()
+        .ok_or_else(|| Error::InvalidInput("Path is not UTF-8.".into()))?;
+    let source = resolve_entry(from_root, parent)?.join(name);
+    let dest_dir = resolve_entry(to_root, to_parent)?;
+    if !dest_dir.is_dir() {
+        return Err(Error::InvalidInput("Paste into a folder.".into()));
+    }
+    let meta = source.symlink_metadata()?;
+    if meta.is_dir() && dest_dir.starts_with(&source) {
+        return Err(Error::InvalidInput(
+            "A folder cannot be pasted into itself.".into(),
+        ));
+    }
+    // Size check first so a huge copy never starts.
+    let (mut files, mut bytes, mut stack) = (0usize, 0u64, vec![source.clone()]);
+    while let Some(p) = stack.pop() {
+        let m = p.symlink_metadata()?;
+        files += 1;
+        bytes += if m.is_file() { m.len() } else { 0 };
+        if files > MAX_COPY_FILES || bytes > MAX_COPY_BYTES {
+            return Err(Error::InvalidInput(
+                "Too large to copy here (max 20,000 files, 1 GiB).".into(),
+            ));
+        }
+        if m.is_dir() {
+            for e in std::fs::read_dir(&p)? {
+                stack.push(e?.path());
+            }
+        }
+    }
+    let name = name.to_string_lossy();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 && !meta.is_dir() => (&name[..i], &name[i..]),
+        _ => (&name[..], ""),
+    };
+    let target = (0..1000)
+        .map(|n| match n {
+            0 => name.to_string(),
+            1 => format!("{stem} copy{ext}"),
+            n => format!("{stem} copy {n}{ext}"),
+        })
+        .map(|candidate| dest_dir.join(candidate))
+        .find(|p| p.symlink_metadata().is_err())
+        .ok_or_else(|| Error::Conflict("Too many copies with this name.".into()))?;
+    let copy = || -> Result<()> {
+        let mut stack = vec![(source.clone(), target.clone())];
+        while let Some((from, to)) = stack.pop() {
+            let kind = from.symlink_metadata()?.file_type();
+            if kind.is_symlink() {
+                copy_link(&from, &to)?;
+            } else if kind.is_dir() {
+                std::fs::create_dir(&to)?;
+                for e in std::fs::read_dir(&from)? {
+                    let e = e?;
+                    stack.push((e.path(), to.join(e.file_name())));
+                }
+            } else {
+                std::fs::copy(&from, &to)?;
+            }
+        }
+        Ok(())
+    };
+    copy().inspect_err(|_| {
+        let _ = if target.is_dir() {
+            std::fs::remove_dir_all(&target)
+        } else {
+            std::fs::remove_file(&target)
+        };
+    })?;
+    let new_name = target.file_name().unwrap_or_default().to_string_lossy();
+    Ok(if to_parent.is_empty() {
+        new_name.into_owned()
+    } else {
+        format!("{to_parent}/{new_name}")
+    })
+}
+
+#[cfg(unix)]
+fn copy_link(from: &Path, to: &Path) -> Result<()> {
+    Ok(std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?)
+}
+
+#[cfg(not(unix))]
+fn copy_link(from: &Path, _to: &Path) -> Result<()> {
+    Err(Error::InvalidInput(format!(
+        "{} is a link; links are not copied on this platform.",
+        from.display()
+    )))
+}
+
+/// Permanently deletes a file, folder (with its contents) or link inside `root`. A link is removed
+/// itself; its target is never touched. The workspace root cannot be deleted.
+pub fn delete_entry(root: &str, path: &str) -> Result<()> {
+    let rel = relative(path)?;
+    let (Some(name), Some(parent)) = (rel.file_name(), rel.parent()) else {
+        return Err(Error::InvalidInput(
+            "Choose a file or folder inside the workspace.".into(),
+        ));
+    };
+    let parent = parent
+        .to_str()
+        .ok_or_else(|| Error::InvalidInput("Path is not UTF-8.".into()))?;
+    let target = resolve_entry(root, parent)?.join(name);
+    let kind = target.symlink_metadata()?.file_type();
+    if kind.is_dir() {
+        // remove_dir_all does not follow links inside the folder.
+        std::fs::remove_dir_all(&target)?;
+    } else {
+        std::fs::remove_file(&target)?;
+    }
+    Ok(())
+}
+
 /// Absolute path of a regular file inside `root` (no links, no escaping the folder).
 pub fn resolve_file(root: &str, path: &str) -> Result<PathBuf> {
     let file = resolve_entry(root, path)?;
@@ -468,5 +631,56 @@ mod tests {
         std::fs::write(dir.path().join("bad.zip"), "nope").unwrap();
         assert!(list_zip(root, "bad.zip", 10).is_err());
         assert!(list_zip(root, "../a.zip", 10).is_err());
+    }
+
+    #[test]
+    fn entries_are_created_and_deleted_inside_the_workspace_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap();
+        assert_eq!(create_entry(root, "", "src", true).unwrap(), "src");
+        assert_eq!(
+            create_entry(root, "src", "a.txt", false).unwrap(),
+            "src/a.txt"
+        );
+        assert!(matches!(
+            create_entry(root, "src", "a.txt", false),
+            Err(Error::Conflict(_))
+        ));
+        for bad in ["", "..", ".git", "a/b", "a\\b"] {
+            assert!(create_entry(root, "", bad, false).is_err(), "{bad}");
+        }
+        assert!(create_entry(root, "..", "x", false).is_err());
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep"), "x").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(outside.path(), dir.path().join("src/link")).unwrap();
+            delete_entry(root, "src/link").unwrap();
+            assert!(
+                outside.path().join("keep").exists(),
+                "link target untouched"
+            );
+        }
+        assert_eq!(
+            copy_entry(root, "src/a.txt", root, "src").unwrap(),
+            "src/a copy.txt"
+        );
+        assert_eq!(
+            copy_entry(root, "src/a.txt", root, "src").unwrap(),
+            "src/a copy 2.txt"
+        );
+        assert_eq!(copy_entry(root, "src", root, "").unwrap(), "src copy");
+        assert!(dir.path().join("src copy/a.txt").exists());
+        assert!(copy_entry(root, "src", root, "src").is_err(), "into itself");
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(
+            copy_entry(root, "src/a.txt", other.path().to_str().unwrap(), "").unwrap(),
+            "a.txt"
+        );
+        delete_entry(root, "src").unwrap();
+        assert!(!dir.path().join("src").exists());
+        assert!(delete_entry(root, "").is_err());
+        assert!(delete_entry(root, "../x").is_err());
+        assert!(dir.path().exists());
     }
 }

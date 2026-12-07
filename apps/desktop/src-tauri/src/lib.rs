@@ -1621,6 +1621,65 @@ async fn list_workspace_files(
     Ok(listing)
 }
 
+/// Creates an empty file or folder in the workspace (never overwrites).
+#[tauri::command]
+async fn create_workspace_entry(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    session_id: Option<String>,
+    parent: String,
+    name: String,
+    directory: bool,
+) -> R<String> {
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::create_entry(&root, &parent, &name, directory)
+    })
+    .await
+    .map_err(|e| orkivo_core::Error::Io(e.to_string()))??)
+}
+
+/// Permanently deletes a file or folder in the workspace (the UI confirms first).
+#[tauri::command]
+async fn delete_workspace_entry(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    session_id: Option<String>,
+    path: String,
+) -> R<()> {
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::delete_entry(&root, &path)
+    })
+    .await
+    .map_err(|e| orkivo_core::Error::Io(e.to_string()))??)
+}
+
+/// Pastes a copied file or folder into a folder, possibly of another workspace.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn copy_workspace_entry(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    from_workspace_id: String,
+    from_session_id: Option<String>,
+    from_path: String,
+    workspace_id: String,
+    session_id: Option<String>,
+    parent: String,
+) -> R<String> {
+    let from_root =
+        inspect_root(&store, &sup, &from_workspace_id, from_session_id.as_deref()).await?;
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::copy_entry(&from_root, &from_path, &root, &parent)
+    })
+    .await
+    .map_err(|e| orkivo_core::Error::Io(e.to_string()))??)
+}
+
 #[tauri::command]
 async fn workspace_has_git(
     store: State<'_, Store>,
@@ -1719,6 +1778,9 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         list_workspace_files,
         workspace_has_git,
         preview_workspace_attachment,
+        create_workspace_entry,
+        delete_workspace_entry,
+        copy_workspace_entry,
         list_workspace_changes,
         workspace_change_diff,
         workspace_branch,

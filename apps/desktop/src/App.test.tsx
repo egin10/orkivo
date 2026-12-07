@@ -265,6 +265,14 @@ beforeEach(() => {
       case "remove_account":
       case "list_ssh_hosts":
         return sshHosts;
+      case "create_workspace_entry": {
+        const a = args as { parent: string; name: string };
+        return a.parent ? `${a.parent}/${a.name}` : a.name;
+      }
+      case "delete_workspace_entry":
+        return null;
+      case "copy_workspace_entry":
+        return "docs copy";
       case "open_externally":
         return null;
       case "list_archive_entries":
@@ -933,6 +941,16 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   await user.click(screen.getByRole("button", { name: "Spaces" }));
   await user.click(await screen.findByRole("button", { name: "Files" }));
   expect(await screen.findByRole("dialog", { name: "Workspace files" })).toBeVisible();
+  // Right-click: copy a folder, paste it, delete a file after confirming; create a file from the toolbar.
+  const dialog = screen.getByRole("dialog", { name: "Workspace files" });
+  fireEvent.contextMenu(await within(dialog).findByRole("button", { name: "docs" }));
+  await user.click(screen.getByRole("menuitem", { name: "Copy" }));
+  fireEvent.contextMenu(within(dialog).getByRole("button", { name: "docs" }));
+  await user.click(screen.getByRole("menuitem", { name: "Paste docs into docs" }));
+  expect(calls).toContainEqual({ cmd: "copy_workspace_entry", args: expect.objectContaining({ fromPath: "docs", parent: "docs", workspaceId: "w1" }) });
+  await user.click(within(dialog).getByRole("button", { name: "New folder" }));
+  await user.type(screen.getByRole("textbox", { name: "New folder name" }), "notes{Enter}");
+  expect(calls).toContainEqual({ cmd: "create_workspace_entry", args: expect.objectContaining({ parent: "", name: "notes", directory: true }) });
   const handle = screen.getByRole("separator", { name: "Resize file list" });
   expect(handle).toHaveAttribute("aria-valuenow", "352");
   handle.focus();
@@ -952,6 +970,11 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   await user.click(screen.getByRole("button", { name: "View note.md" }));
   expect(await screen.findByLabelText("Contents of docs/note.md")).toHaveTextContent("1# Note2hello");
   expect(screen.queryByRole("button", { name: "Preview page" })).toBeNull();
+  fireEvent.contextMenu(screen.getByRole("button", { name: "View note.md" }));
+  await user.click(screen.getByRole("menuitem", { name: "Delete…" }));
+  expect(calls.some((c) => c.cmd === "delete_workspace_entry")).toBe(false);
+  await user.click(within(screen.getByRole("alertdialog", { name: "Delete note.md?" })).getByRole("button", { name: "Delete" }));
+  expect(calls).toContainEqual({ cmd: "delete_workspace_entry", args: expect.objectContaining({ path: "docs/note.md" }) });
   await user.clear(screen.getByRole("searchbox", { name: "Search files" }));
   await user.click(screen.getByRole("button", { name: "View page.html" }));
   await user.click(await screen.findByRole("button", { name: "Preview page" }));
