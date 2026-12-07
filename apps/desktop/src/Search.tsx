@@ -34,7 +34,7 @@ export function SearchBox({ items, onOpen }: { items: SearchItem[]; onOpen?: () 
       <input ref={input} type="search" role="combobox" aria-label="Search" aria-expanded={open && results.length > 0}
         aria-controls="global-search-results" aria-activedescendant={open && results[active] ? `search-${results[active].id}` : undefined}
         placeholder="Search  Ctrl K" value={query}
-        className="h-7 w-full border-2 border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring"
+        className="h-7 w-full border border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring"
         onFocus={() => { setOpen(true); onOpen?.(); }}
         onBlur={() => setOpen(false)}
         onChange={(e) => { setQuery(e.target.value); setActive(0); setOpen(true); }}
@@ -46,7 +46,7 @@ export function SearchBox({ items, onOpen }: { items: SearchItem[]; onOpen?: () 
         }} />
       {open && results.length > 0 && (
         <ul id="global-search-results" role="listbox" aria-label="Search results"
-          className="absolute top-full left-0 z-50 mt-1 max-h-80 w-72 overflow-y-auto border-2 bg-popover py-1 text-popover-foreground shadow-lg">
+          className="absolute top-full left-0 z-50 mt-1 max-h-80 w-72 overflow-y-auto border bg-popover py-1 text-popover-foreground shadow-lg">
           {results.map((item, index) => (
             <li key={item.id} id={`search-${item.id}`} role="option" aria-selected={index === active}
               className="flex cursor-pointer items-center gap-2 px-2 py-1 text-xs aria-selected:bg-accent"

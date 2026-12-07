@@ -78,6 +78,7 @@ let sshHosts: { id: string; name: string; destination: string; port: number | nu
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.setItem("orkivo.mode", "developer");
   sshHosts = [];
   workspaces = [];
   profiles = [];
@@ -303,10 +304,16 @@ beforeEach(() => {
       case "dbhub_open_import":
         return [{ name: "shared-db", dsn: "postgres://ro:PASSWORD@db.example/app" }];
       case "dbhub_preview":
+        if ((args as { removed: unknown[] | null }).removed) return ["codex mcp add prod-db -- npx -y @bytebase/dbhub@latest --transport stdio --config /data/dbhub/prod-db.toml"];
         return ["claude mcp add --scope user --transport stdio prod-db -- npx -y @bytebase/dbhub@latest --transport stdio --config /data/dbhub/prod-db.toml"];
       case "dbhub_add": {
         const a = args as { name: string; targets: { provider: string; accountId: string | null }[] };
         dbhubConnections = [...dbhubConnections, { name: a.name, engine: "postgres", readonly: true, targets: a.targets }];
+        return a.targets.map((target) => ({ target, ok: true, message: "" }));
+      }
+      case "dbhub_set_targets": {
+        const a = args as { name: string; targets: unknown[] };
+        dbhubConnections = dbhubConnections.map((c) => (c as { name: string }).name === a.name ? { ...(c as object), targets: a.targets } : c);
         return a.targets.map((target) => ({ target, ok: true, message: "" }));
       }
       case "add_ssh_host": {
@@ -328,6 +335,34 @@ afterEach(() => {
   cleanup();
   clearMocks();
   localStorage.clear();
+});
+
+test("simple mode is the default and hides Spaces and Agents; the choice is remembered", async () => {
+  localStorage.removeItem("orkivo.mode");
+  localStorage.setItem("mode", "developer"); // the old Phase 04 key is ignored
+  workspaces = [folderWs];
+  const user = userEvent.setup();
+  const first = render(<App />);
+  let nav = screen.getByRole("navigation", { name: "Main" });
+  expect(within(nav).queryByRole("button", { name: "Spaces" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Agents" })).toBeNull();
+  await user.click(within(nav).getByRole("button", { name: "Workspaces" }));
+  expect(screen.queryByRole("button", { name: /^Open terminal in/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /^New agent in/ })).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "New chat in Repo" }));
+  expect(screen.getByRole("tab", { name: "New chat" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByTitle("/src/repo")).toBeVisible();
+  await user.click(within(nav).getByRole("button", { name: "Switch to developer mode" }));
+  expect(within(nav).getByRole("button", { name: "Spaces" })).toBeVisible();
+  expect(localStorage.getItem("orkivo.mode")).toBe("developer");
+  first.unmount();
+  render(<App />);
+  nav = screen.getByRole("navigation", { name: "Main" });
+  expect(within(nav).getByRole("button", { name: "Spaces" })).toBeVisible();
+  await user.click(within(nav).getByRole("button", { name: "Spaces" }));
+  await user.click(within(nav).getByRole("button", { name: "Switch to simple mode" }));
+  expect(within(nav).queryByRole("button", { name: "Spaces" })).toBeNull();
+  expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
 });
 
 test.each([null, "simple"])("opens the developer workspace with any legacy mode preference (%s)", async (mode) => {
@@ -1193,6 +1228,23 @@ test("databases are always added read-only after reviewing the commands, and the
   expect(within(list).getByText("prod-db")).toBeVisible();
   expect(await screen.findByLabelText("2 DBHub connections")).toHaveTextContent("2");
   expect(document.body.textContent).not.toContain("s3cret");
+  // Another account can be given an existing connection without its DSN.
+  await user.click(within(list).getByRole("button", { name: "Edit accounts of prod-db" }));
+  const editor = screen.getByRole("group", { name: "Accounts of prod-db" });
+  expect(within(editor).getByRole("checkbox", { name: "Claude Code · default login" })).toBeChecked();
+  await user.click(within(editor).getByRole("checkbox", { name: "Codex CLI · default login" }));
+  expect(within(editor).queryByRole("button", { name: "Save" })).toBeNull();
+  await user.click(within(editor).getByRole("button", { name: "Review" }));
+  expect(calls.find((c) => c.cmd === "dbhub_preview" && (c.args as { removed: unknown }).removed)?.args).toEqual({
+    name: "prod-db", targets: [{ provider: "codex", accountId: null }], removed: [],
+  });
+  expect(await within(editor).findByRole("region", { name: "Review accounts of prod-db" })).toHaveTextContent("codex mcp add prod-db");
+  expect(calls.some((c) => c.cmd === "dbhub_set_targets")).toBe(false);
+  await user.click(within(editor).getByRole("button", { name: "Save" }));
+  expect(calls.find((c) => c.cmd === "dbhub_set_targets")?.args).toEqual({
+    name: "prod-db", targets: [{ provider: "claudeCode", accountId: null }, { provider: "codex", accountId: null }],
+  });
+  expect(await within(list).findByText(/Claude Code · default login, Codex CLI · default login/)).toBeVisible();
   // Export sends every connection; import only fills the form for review.
   await user.click(screen.getByRole("button", { name: "Export…" }));
   expect(calls.find((c) => c.cmd === "dbhub_export")?.args).toEqual({ names: ["prod-db", "analytics"] });
@@ -1253,4 +1305,5 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   expect(within(log).getByText("budget", { selector: "strong" })).toBeVisible();
   expect(within(log).getByText("Used 1 action")).toBeVisible();
   expect(await screen.findByRole("tab", { name: "What is the budget?" })).toBeVisible();
+  expect(screen.getByLabelText("1 open chats")).toHaveTextContent("1");
 });

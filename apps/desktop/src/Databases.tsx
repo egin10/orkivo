@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Database, Download, Trash2, Upload } from "lucide-react";
+import { Database, Download, Pencil, Trash2, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -22,6 +22,9 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
   const [preview, setPreview] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<DbhubOutcome[] | null>(null);
+  // Accounts of one connection being edited: its name and the picked target keys.
+  // `preview`: the provider commands Save would run, shown before anything runs.
+  const [editing, setEditing] = useState<{ name: string; keys: string[]; before: string[]; preview?: string[] } | null>(null);
   const reload = () => api.dbhubList().then(setConnections, (e) => setError(errorMessage(e)));
   useEffect(() => { if (connections) onChange?.(connections.length); }, [connections, onChange]);
   useEffect(() => {
@@ -63,6 +66,32 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
         setShowDsn(false);
         setPicked([]);
       }
+      await reload();
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const pick = (keys: string[]) => targets.filter((t) => keys.includes(key(t.target))).map((t) => t.target);
+  const reviewTargets = async () => {
+    if (!editing) return;
+    setError("");
+    try {
+      const added = editing.keys.filter((k) => !editing.before.includes(k));
+      const removed = editing.before.filter((k) => !editing.keys.includes(k));
+      setEditing({ ...editing, preview: await api.dbhubPreview(editing.name, pick(added), pick(removed)) });
+    } catch (failure) {
+      setError(errorMessage(failure));
+    }
+  };
+  const saveTargets = async () => {
+    if (!editing) return;
+    setBusy(true);
+    setError("");
+    try {
+      setOutcomes(await api.dbhubSetTargets(editing.name, pick(editing.keys)));
+      setEditing(null);
       await reload();
     } catch (failure) {
       setError(errorMessage(failure));
@@ -147,7 +176,7 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
             <div><Button type="submit" variant="outline" disabled={!name.trim() || !dsn || chosen.length === 0}>Review</Button></div>
           </form>
           {preview && (
-            <section aria-label="Review database" className="mt-3 grid gap-2 border-2 p-3 text-sm">
+            <section aria-label="Review database" className="mt-3 grid gap-2 border p-3 text-sm">
               <p>Orkivo will save the connection as read-only and run, for each account:</p>
               <pre className="overflow-x-auto bg-muted p-2 text-xs">{preview.join("\n")}</pre>
               <p className="text-xs text-muted-foreground">Agents in these accounts can then start DBHub, which downloads and runs <code>@bytebase/dbhub</code> from npm.</p>
@@ -180,7 +209,7 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
         </CardHeader>
         <CardContent>
           {imported && (
-            <section aria-label="Imported connections" className="mb-3 grid gap-2 border-2 p-3 text-sm">
+            <section aria-label="Imported connections" className="mb-3 grid gap-2 border p-3 text-sm">
               <p>Choose a connection to fill the form, replace <code>PASSWORD</code> with the real one, pick accounts and review.</p>
               {imported.length === 0 ? <p className="text-muted-foreground">The file has no connections.</p> : (
                 <ul className="grid gap-1">
@@ -201,12 +230,40 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
             : (
               <ul aria-label="Database connections" className="divide-y">
                 {connections.map((c) => (
-                  <li key={c.name} className="flex items-center gap-2 py-2 text-sm">
-                    <span className="font-medium">{c.name}</span>
-                    <Badge variant="outline">{c.engine}</Badge>
-                    <Badge variant="outline">read-only</Badge>
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.targets.map(label).join(", ")}</span>
-                    <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => void remove(c)}><Trash2 aria-hidden /></Button>
+                  <li key={c.name} className="py-2 text-sm">
+                    <div className="flex items-center gap-2">
+                      <span className="font-medium">{c.name}</span>
+                      <Badge variant="outline">{c.engine}</Badge>
+                      <Badge variant="outline">read-only</Badge>
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.targets.map(label).join(", ")}</span>
+                      <Button variant="ghost" size="icon" aria-label={`Edit accounts of ${c.name}`} title="Edit accounts" disabled={busy}
+                        onClick={() => setEditing(editing?.name === c.name ? null : { name: c.name, keys: c.targets.map(key), before: c.targets.map(key) })}><Pencil aria-hidden /></Button>
+                      <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => void remove(c)}><Trash2 aria-hidden /></Button>
+                    </div>
+                    {editing?.name === c.name && (
+                      <fieldset aria-label={`Accounts of ${c.name}`} className="mt-2 grid gap-1 border p-3">
+                        <legend className="px-1 text-xs text-muted-foreground">Accounts that can use {c.name}</legend>
+                        {targets.map(({ target, label: text }) => (
+                          <label key={key(target)} className="flex items-center gap-2">
+                            <input type="checkbox" checked={editing.keys.includes(key(target))}
+                              onChange={(e) => setEditing({ ...editing, preview: undefined, keys: e.target.checked ? [...editing.keys, key(target)] : editing.keys.filter((k) => k !== key(target)) })} />
+                            {text}
+                          </label>
+                        ))}
+                        {editing.preview && (
+                          <section aria-label={`Review accounts of ${c.name}`} className="mt-1 grid gap-1">
+                            <p className="text-xs">Orkivo will run:</p>
+                            <pre className="overflow-x-auto bg-muted p-2 text-xs">{editing.preview.join("\n") || "Nothing changes."}</pre>
+                          </section>
+                        )}
+                        <div className="mt-1 flex gap-2">
+                          {editing.preview
+                            ? <Button size="sm" disabled={busy || editing.preview.length === 0} onClick={() => void saveTargets()}>Save</Button>
+                            : <Button size="sm" variant="outline" disabled={editing.keys.length === 0} onClick={() => void reviewTargets()}>Review</Button>}
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Cancel</Button>
+                        </div>
+                      </fieldset>
+                    )}
                   </li>
                 ))}
               </ul>

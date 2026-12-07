@@ -509,7 +509,7 @@ export function SessionTerminal({
   return (
     <div hidden={!visible} className="h-full min-h-0">
       <div className="flex h-full min-h-0 flex-col">
-        <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b-2 border-border pb-2">
+        <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b border-border pb-2">
           {layout && !host && <PathBar visible={visible} paneKey={selectedPane} sessionFor={sessionFor} sidTick={sidTick}
             canNavigate={selectedPane !== MAIN && !!shellEl(selectedPane)} />}
           <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
@@ -592,7 +592,7 @@ export function SessionTerminal({
                 void start(workspace, selection);
               }} />
           )}
-          <div className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-1 border-2 bg-terminal shadow-[3px_3px_0_var(--border)]">
+          <div className="relative grid min-h-0 flex-1 grid-cols-1 grid-rows-1 border bg-terminal shadow-[3px_3px_0_var(--border)]">
             {layout && renderPane(layout)}
             {!layout?.type || !hasPane(layout, MAIN) ? <div hidden><Slot el={primaryEl} inert /></div> : null}
             {shells.map((shell) => createPortal(
@@ -854,7 +854,7 @@ function PaneMenu({ x, y, main, onSplit, onRemove, onClose }: {
   const item = "flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent outline-none";
   return (
     <div ref={ref} role="menu" aria-label="Pane actions" style={{ left: x, top: y }}
-      className="fixed z-50 min-w-44 border-2 bg-popover py-1 text-popover-foreground shadow-lg">
+      className="fixed z-50 min-w-44 border bg-popover py-1 text-popover-foreground shadow-lg">
       <button type="button" role="menuitem" className={item} onClick={() => onSplit("right")}><Columns2 aria-hidden className="size-4" /> Split right</button>
       <button type="button" role="menuitem" className={item} onClick={() => onSplit("down")}><Rows2 aria-hidden className="size-4" /> Split down</button>
       <div role="separator" className="my-1 h-px bg-border" />
@@ -944,7 +944,7 @@ function PathBar({ visible, paneKey, sessionFor, sidTick, canNavigate }: {
         <>
           <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} />
           <div role="menu" aria-label={`Folders in ${menu.base}`} onKeyDown={(e) => { if (e.key === "Escape") setMenu(null); }}
-            className="fixed z-50 flex max-h-80 w-64 flex-col gap-0.5 overflow-y-auto overscroll-contain border-2 bg-popover p-1 font-sans text-sm shadow-md"
+            className="fixed z-50 flex max-h-80 w-64 flex-col gap-0.5 overflow-y-auto overscroll-contain border bg-popover p-1 font-sans text-sm shadow-md"
             style={{ left: menu.x, top: menu.y }}>
             {menu.names === null ? <span className="px-2 py-1 text-muted-foreground">Loading…</span>
               : menu.names.length === 0 ? <span className="px-2 py-1 text-muted-foreground">No folders</span>

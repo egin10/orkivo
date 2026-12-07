@@ -32,7 +32,17 @@ function useTargets() {
 }
 
 /** Chats for everyday users (ADR 0020): Claude Desktop style conversations with a chosen account. */
-export function Chats({ visible }: { visible: boolean }) {
+export type ChatActivity = { open: number; working: { id: string; title: string }[] };
+
+export function Chats({ visible, startIn, focus, onActivity, onFinished }: {
+  visible: boolean;
+  startIn?: { folder: string; n: number } | null;
+  /** Selects an open chat tab (from the sidebar's Working list). */
+  focus?: { id: string; n: number } | null;
+  onActivity?: (activity: ChatActivity) => void;
+  /** A reply ended while its chat was not on screen. */
+  onFinished?: (id: string, title: string, failed: boolean) => void;
+}) {
   const [open, setOpen] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]; } catch { return []; }
   });
@@ -42,6 +52,17 @@ export function Chats({ visible }: { visible: boolean }) {
   // First message of a chat started from the home screen, sent by its view once it loads.
   const firstMessage = useRef(new Map<string, { text: string; files: string[] }>());
   const { targets, label } = useTargets();
+  // A "Chat" button elsewhere (Workspaces) opens the New chat tab with that folder chosen.
+  const [startSeen, setStartSeen] = useState(0);
+  if (startIn && startIn.n !== startSeen) { setStartSeen(startIn.n); setSelected(NEW); }
+  const [focusSeen, setFocusSeen] = useState(0);
+  if (focus && focus.n !== focusSeen) { setFocusSeen(focus.n); setSelected(focus.id); }
+  const [working, setWorking] = useState<string[]>([]);
+  const report = useRef(onActivity);
+  useEffect(() => { report.current = onActivity; });
+  useEffect(() => {
+    report.current?.({ open: open.length, working: working.map((id) => ({ id, title: titles[id] ?? "Chat" })) });
+  }, [open.length, working, titles]);
   const reloadRecent = useCallback(() => api.chatList().then((list) => {
     setRecent(list ?? []);
     setTitles((t) => ({ ...Object.fromEntries((list ?? []).map((c) => [c.id, c.title])), ...t }));
@@ -60,7 +81,7 @@ export function Chats({ visible }: { visible: boolean }) {
 
   return (
     <div hidden={!visible} className="flex h-full min-h-0 flex-col">
-      <div className="mb-2 flex shrink-0 items-center gap-2 border-b-2 border-border pb-1">
+      <div className="mb-2 flex shrink-0 items-center gap-2 border-b border-border pb-1">
         <div role="tablist" aria-label="Chats" className="flex min-w-0 gap-2 overflow-x-auto p-1">
           {[NEW, ...open].map((id) => (
             <button key={id} type="button" role="tab" aria-label={id === NEW ? "New chat" : undefined} aria-selected={selected === id} title={id === NEW ? "New chat" : titles[id] ?? "Chat"}
@@ -78,7 +99,7 @@ export function Chats({ visible }: { visible: boolean }) {
       </div>
       <div className="min-h-0 flex-1">
         {selected === NEW && (
-          <Home visible={visible} targets={targets} recent={recent} label={label}
+          <Home key={startSeen} initialFolder={startIn?.folder ?? null} visible={visible} targets={targets} recent={recent} label={label}
             onOpen={show}
             onStart={(id, text, files) => { firstMessage.current.set(id, { text, files }); show(id); }}
             onDeleted={(id) => { close(id); void reloadRecent(); }} />
@@ -88,6 +109,8 @@ export function Chats({ visible }: { visible: boolean }) {
             takeFirst={() => { const f = firstMessage.current.get(id); firstMessage.current.delete(id); return f; }}
             onTitle={(title) => setTitles((t) => t[id] === title ? t : { ...t, [id]: title })}
             onSaved={() => void reloadRecent()}
+            onWorking={(busy) => setWorking((w) => busy ? (w.includes(id) ? w : [...w, id]) : w.filter((x) => x !== id))}
+            onDone={(title, failed, seen) => { if (!seen) onFinished?.(id, title, failed); }}
             onMissing={() => close(id)} />
         ))}
       </div>
@@ -95,7 +118,8 @@ export function Chats({ visible }: { visible: boolean }) {
   );
 }
 
-function Home({ visible, targets, recent, label, onOpen, onStart, onDeleted }: {
+function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart, onDeleted }: {
+  initialFolder: string | null;
   visible: boolean;
   targets: { target: Target; label: string }[];
   recent: CliChatSummary[];
@@ -106,7 +130,7 @@ function Home({ visible, targets, recent, label, onOpen, onStart, onDeleted }: {
 }) {
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
-  const [folder, setFolder] = useState<string | null>(null);
+  const [folder, setFolder] = useState<string | null>(initialFolder);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -257,7 +281,7 @@ function Composer({ visible, busy, onSend, onStop, footer, placeholder, autoFocu
   );
 }
 
-function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing }: {
+function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone }: {
   id: string;
   visible: boolean;
   label: (t: Target) => string;
@@ -265,6 +289,9 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing }
   onTitle: (title: string) => void;
   onSaved: () => void;
   onMissing: () => void;
+  onWorking?: (busy: boolean) => void;
+  /** `seen`: the chat was on screen when the reply ended. */
+  onDone?: (title: string, failed: boolean, seen: boolean) => void;
 }) {
   const [chat, setChat] = useState<CliChat | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -273,13 +300,16 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing }
   // Tools the user allowed for the rest of this chat while Orkivo is open.
   const allowed = useRef(new Set<string>());
   // Parent callbacks change every render; the load runs once per chat.
-  const parent = useRef({ onTitle, onMissing, onSaved, takeFirst });
-  useEffect(() => { parent.current = { onTitle, onMissing, onSaved, takeFirst }; });
+  const parent = useRef({ onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, visible });
+  useEffect(() => { parent.current = { onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, visible }; });
 
   const send = useCallback(async (base: CliChat, text: string, files: string[]) => {
     setError("");
     setChat({ ...base, messages: [...base.messages, { role: "user", text, steps: [], error: null, attachments: files.map(baseName) }] });
     setPending({ role: "assistant", text: "", steps: [], error: null, asks: [] });
+    parent.current.onWorking?.(true);
+    let title = base.title;
+    let failed = false;
     try {
       const saved = await api.chatSend(id, text, files, (ev) => setPending((p) => {
         if (!p) return p;
@@ -293,13 +323,18 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing }
         return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail }] };
       }));
       setChat(saved);
+      title = saved.title;
+      failed = !!saved.messages.at(-1)?.error;
       parent.current.onTitle(saved.title);
       parent.current.onSaved();
     } catch (failure) {
+      failed = true;
       setError(errorMessage(failure));
       void api.chatGet(id).then(setChat, () => {});
     } finally {
       setPending(null);
+      parent.current.onWorking?.(false);
+      parent.current.onDone?.(title, failed, parent.current.visible && document.hasFocus());
     }
     return true;
   }, [id]);
@@ -312,7 +347,8 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing }
       if (first) void send(c, first.text, first.files);
     }, () => parent.current.onMissing());
   }, [id, send]);
-  useEffect(() => { end.current?.scrollIntoView?.({ block: "end" }); }, [chat?.messages.length, pending?.text, pending?.steps.length, pending?.asks.length]);
+  // Also when the tab is shown: a chat opened in the background could not scroll while hidden.
+  useEffect(() => { if (visible) end.current?.scrollIntoView?.({ block: "end" }); }, [visible, chat?.messages.length, pending?.text, pending?.steps.length, pending?.asks.length]);
 
   const answer = (ask: Ask, choice: NonNullable<Ask["answer"]>) => {
     if (choice === "session") allowed.current.add(ask.tool);
@@ -416,13 +452,30 @@ const BUDDY = [
   ".........",
 ];
 
+/** Orkivo's own pixel critters (drawn for Orkivo, not copied sprites); one is picked at random. */
+const CRITTERS = [
+  BUDDY,
+  // T-rex
+  ["....#####", "....#o###", "....#####", "#...###..", "##.#####.", ".#######.", "..#####..", "..-..-..."],
+  // Bird
+  [".........", "...###...", "..#o####.", "#######..", ".######..", "..####...", "...-.-...", "........."],
+  // Running cat
+  ["#.#......", "###......", "#o#.....#", "########.", ".#######.", ".#######.", "-.-...-.-", "........."],
+  // Hopping frog
+  [".........", ".##...##.", "#o#####o#", "#########", ".#######.", "##.###.##", "-.......-", "........."],
+];
+/** Claude orange and the Orkivo chart palette (index.css). */
+const CRITTER_COLORS = ["#D97757", "#B9A0E8", "#E694A8", "#73C7BD", "#8DAFE8", "#E5BC7A"];
+const pick = <T,>(list: T[]) => list[Math.floor(Math.random() * list.length)];
+
 function PixelBuddy() {
+  const [{ sprite, color }] = useState(() => ({ sprite: pick(CRITTERS), color: pick(CRITTER_COLORS) }));
   return (
     <svg aria-hidden viewBox="0 0 9 8" className="pixel-buddy size-6 shrink-0" shapeRendering="crispEdges">
-      {BUDDY.flatMap((row, y) => [...row].map((c, x) => c === "." ? null : (
+      {sprite.flatMap((row, y) => [...row].map((c, x) => c === "." ? null : (
         <rect key={`${x}-${y}`} x={x} y={y} width={1} height={1}
           className={c === "o" ? "pixel-eye" : c === "-" ? "pixel-leg" : undefined}
-          fill={c === "o" ? "#1f1f1f" : "#D97757"} />
+          fill={c === "o" ? "#1f1f1f" : color} />
       )))}
     </svg>
   );

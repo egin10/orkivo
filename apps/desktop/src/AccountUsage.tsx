@@ -83,7 +83,7 @@ export function AccountUsage({ live, onSession }: {
           const tokens = snapshot?.data.lifetimeTokens ?? null;
           const daily = snapshot?.data.dailyTokens ?? [];
           return (
-            <li key={account.id} className="min-w-0 border-2 bg-background p-3 text-sm">
+            <li key={account.id} className="min-w-0 border bg-background p-3 text-sm">
               <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <div className="min-w-0 break-words">
                   <span className="font-medium">{account.name}</span>

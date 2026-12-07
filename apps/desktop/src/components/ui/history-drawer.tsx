@@ -19,8 +19,8 @@ export function SideDrawer({ title, label, icon, open, onOpenChange, children, w
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/40" />
-        <Dialog.Popup className={`fixed inset-y-0 right-0 z-50 flex ${wide ? "w-[max(75vw,min(38rem,100vw))]" : "w-[min(38rem,100vw)]"} flex-col border-l-2 bg-popover text-popover-foreground shadow-[-4px_0_0_var(--neo-shadow)] outline-none motion-safe:transition-transform motion-safe:data-starting-style:translate-x-full motion-safe:data-ending-style:translate-x-full`}>
-          <header className="flex items-center justify-between gap-3 border-b-2 px-4 py-3">
+        <Dialog.Popup className={`fixed inset-y-0 right-0 z-50 flex ${wide ? "w-[max(75vw,min(38rem,100vw))]" : "w-[min(38rem,100vw)]"} flex-col border-l bg-popover text-popover-foreground shadow-[-4px_0_0_var(--neo-shadow)] outline-none motion-safe:transition-transform motion-safe:data-starting-style:translate-x-full motion-safe:data-ending-style:translate-x-full`}>
+          <header className="flex items-center justify-between gap-3 border-b px-4 py-3">
             <Dialog.Title className="font-heading text-base font-semibold">{title}</Dialog.Title>
             <Dialog.Close render={<Button variant="ghost" size="icon" aria-label={`Close ${label.toLowerCase()}`} />}>
               <X aria-hidden />

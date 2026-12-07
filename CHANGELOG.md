@@ -5,6 +5,14 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 ## [Unreleased]
 
 ### Added
+- Chats: Claude may run shell commands after you allow each one, so it can read files it could not open directly (such as large PDFs). Without the approval helper Bash stays off.
+- Chats: replies show Markdown tables, code blocks with their language and a Copy button, and horizontal rules, in old chats too.
+- Simple and Developer modes, switched beside the theme button and remembered: Simple (the default) hides Spaces, the Agents list and the terminal button in Workspaces, and its agent button there starts a chat in that folder. All borders are 1px.
+- Chats: the sidebar shows how many chat tabs are open; in Simple mode it lists the chats that are replying; a toast and a sound tell you when a reply finishes while you are elsewhere; an opened chat scrolls to its latest message.
+- Databases: edit which accounts can use a connection (add or remove accounts) without entering its connection string again, after reviewing the commands.
+- Chats: replies can show charts (bar, line, pie, doughnut, radar, scatter and more) drawn with Chart.js from a ```chart JSON block, in Orkivo colours; Claude is told it can use them.
+- Clicking a chat or agent notification opens that chat or session. Agent notifications appear only in Developer mode. The chat progress buddy is a random pixel critter (buddy, T-rex, bird, running cat or hopping frog) in a random Orkivo colour.
+- Dark mode uses neutral greys instead of purple-tinted backgrounds; the lavender brand colour stays.
 - Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.
 - Spaces: an Explorer style path bar shows the active shell's folder; click a parent folder, pick a folder from the `›` menus, or type a path to change to it.
 - Agents: start Claude Code or Codex beside a shell, in the active terminal's current folder by default or in the workspace folder; the sidebar groups agents by Working, Asking and Idle and notifies when a turn finishes.

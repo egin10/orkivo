@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Asterisk, Bot, ChevronDown, ChevronRight, CircleCheck, Hexagon, CircleHelp, LoaderCircle, SquareTerminal, X } from "lucide-react";
+import { Asterisk, Bot, ChevronDown, ChevronRight, CircleCheck, Hexagon, CircleHelp, LoaderCircle, MessagesSquare, SquareTerminal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { LiveSession } from "@/Terminal";
 
@@ -34,7 +34,7 @@ export function Agents({ live, onSession }: {
     return () => window.clearInterval(t);
   }, []);
   return (
-    <section aria-label="Agents" className="mt-auto flex min-h-0 flex-col gap-1 border-t-2 border-sidebar-border pt-2">
+    <section aria-label="Agents" className="mt-auto flex min-h-0 flex-col gap-1 border-t border-sidebar-border pt-2">
       <h2 className="flex items-center gap-1.5 px-2 font-heading text-sm font-semibold"><Bot aria-hidden className="size-3.5" /> Agents</h2>
       {agents.length === 0 ? (
         <p className="px-2 pb-1 text-xs text-muted-foreground">No active agents</p>
@@ -98,7 +98,9 @@ export function AgentFinishedToast({ completion, onDismiss, onSession }: {
     return () => window.clearTimeout(timer);
   }, [id, onDismiss]);
   return (
-    <section aria-label={asking ? "Agent needs input" : "Agent completion"} className="pointer-events-auto neo-surface bg-card p-3 text-sm text-card-foreground">
+    // A click anywhere on the toast opens the session; the buttons stay for keyboard users.
+    <section aria-label={asking ? "Agent needs input" : "Agent completion"} className={`pointer-events-auto neo-surface bg-card p-3 text-sm text-card-foreground ${onSession ? "cursor-pointer" : ""}`}
+      onClick={() => { if (onSession) { onSession(key); onDismiss(id); } }}>
       <div className="flex items-start gap-2">
         <Icon aria-hidden className={`mt-0.5 size-4 shrink-0 ${asking ? "text-brand" : "text-success"}`} />
         <div role="status" className="min-w-0 flex-1">
@@ -106,13 +108,66 @@ export function AgentFinishedToast({ completion, onDismiss, onSession }: {
           <p className="break-words text-xs text-muted-foreground">{[agent.workspace, agent.account].filter(Boolean).join(" · ")}</p>
         </div>
         {onSession && (
-          <Button variant="ghost" size="icon-xs" aria-label="Open session" title="Open session" onClick={() => {
+          <Button variant="ghost" size="icon-xs" aria-label="Open session" title="Open session" onClick={(e) => {
+            e.stopPropagation();
             onSession(key);
             onDismiss(id);
           }}><SquareTerminal aria-hidden /></Button>
         )}
         <Button variant="ghost" size="icon-xs" aria-label="Dismiss agent notification"
-          onClick={() => onDismiss(id)}><X aria-hidden /></Button>
+          onClick={(e) => { e.stopPropagation(); onDismiss(id); }}><X aria-hidden /></Button>
+      </div>
+    </section>
+  );
+}
+
+/** Simple mode's sidebar list: chats that are writing a reply right now. */
+export function WorkingChats({ chats, onOpen }: { chats: { id: string; title: string }[]; onOpen: (id: string) => void }) {
+  return (
+    <section aria-label="Working chats" className="mt-auto flex min-h-0 flex-col gap-1 border-t border-sidebar-border pt-2">
+      <h2 className="flex items-center gap-1.5 px-2 font-heading text-sm font-semibold"><MessagesSquare aria-hidden className="size-3.5" /> Working ({chats.length})</h2>
+      {chats.length === 0 ? (
+        <p className="px-2 pb-1 text-xs text-muted-foreground">No chat is replying</p>
+      ) : (
+        <ul className="min-h-0 space-y-1 overflow-y-auto overscroll-contain pb-1">
+          {chats.map((c) => (
+            <li key={c.id}>
+              <Button variant="ghost" className="h-auto w-full justify-start gap-2 px-2 py-1.5 text-left text-[10px]!"
+                aria-label={`Working · ${c.title}`} onClick={() => onOpen(c.id)}>
+                <span className="min-w-0 flex-1 truncate font-medium">{c.title}</span>
+                <LoaderCircle aria-hidden className="size-3 shrink-0 text-brand motion-safe:animate-spin" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export type ChatCompletion = { id: string; chatId: string; title: string; failed: boolean };
+
+export function ChatFinishedToast({ completion, onDismiss, onOpen }: {
+  completion: ChatCompletion;
+  onDismiss: (id: string) => void;
+  onOpen: (chatId: string) => void;
+}) {
+  const { id, chatId, title, failed } = completion;
+  useEffect(() => {
+    const timer = window.setTimeout(() => onDismiss(id), TOAST_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [id, onDismiss]);
+  return (
+    <section aria-label="Chat reply finished" className="pointer-events-auto cursor-pointer neo-surface bg-card p-3 text-sm text-card-foreground"
+      onClick={() => { onOpen(chatId); onDismiss(id); }}>
+      <div className="flex items-start gap-2">
+        <CircleCheck aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-destructive" : "text-success"}`} />
+        <div role="status" className="min-w-0 flex-1">
+          <p className="break-words font-semibold">{failed ? "Chat reply failed" : "Chat reply is ready"}</p>
+          <p className="break-words text-xs text-muted-foreground">{title}</p>
+        </div>
+        <Button variant="ghost" size="icon-xs" aria-label="Open chat" title="Open chat" onClick={(e) => { e.stopPropagation(); onOpen(chatId); onDismiss(id); }}><MessagesSquare aria-hidden /></Button>
+        <Button variant="ghost" size="icon-xs" aria-label="Dismiss chat notification" onClick={(e) => { e.stopPropagation(); onDismiss(id); }}><X aria-hidden /></Button>
       </div>
     </section>
   );

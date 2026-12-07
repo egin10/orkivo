@@ -178,7 +178,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
   return (
     <div hidden={!visible} className="min-h-0 flex-1">
       <Tabs.Root value={selected} onValueChange={(value) => setSelected(String(value))} className="flex h-full min-h-0 flex-col gap-3">
-        <div className="flex shrink-0 items-center gap-2 border-b-2 border-border pb-1">
+        <div className="flex shrink-0 items-center gap-2 border-b border-border pb-1">
           <Tabs.List aria-label={`${label} tabs`} className="flex min-w-0 gap-2 overflow-x-auto p-1">
             {shownSlots.map((slot) => {
               const running = live[slot.key];

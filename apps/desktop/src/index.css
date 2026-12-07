@@ -58,8 +58,8 @@
     color-scheme: light;
     /* Orkivo identity, shared by light and dark. Text on brand is dark (#191622); white on the lavender brand is unreadable. */
     --brand: #B9A0E8;
-    --terminal: #14111D;
-    --terminal-foreground: #EDE5F5;
+    --terminal: #181818;
+    --terminal-foreground: #ECECEC;
     --terminal-cursor: #B9A0E8;
     --brand-foreground: #191622;
     --brand-hover: #CCB8F2;
@@ -104,36 +104,36 @@
     color-scheme: dark;
     --success: #73C7BD;
     --warning: #E5BC7A;
-    --background: #191622;
-    --foreground: #EDE5F5;
-    --card: #282333;
-    --card-foreground: #EDE5F5;
-    --popover: #332C40;
-    --popover-foreground: #EDE5F5;
+    --background: #212121;
+    --foreground: #ECECEC;
+    --card: #2A2A2A;
+    --card-foreground: #ECECEC;
+    --popover: #303030;
+    --popover-foreground: #ECECEC;
     --primary: var(--brand);
     --primary-foreground: var(--brand-foreground);
-    --secondary: #332C40;
-    --secondary-foreground: #EDE5F5;
-    --muted: #282333;
-    --muted-foreground: #B5ACC5;
-    --accent: #40334F;
-    --accent-foreground: #EDE5F5;
+    --secondary: #303030;
+    --secondary-foreground: #ECECEC;
+    --muted: #2A2A2A;
+    --muted-foreground: #B4B4B4;
+    --accent: #3A3A3A;
+    --accent-foreground: #ECECEC;
     --destructive: #E67E8D;
-    --border: #5F526F;
-    --neo-shadow: #0C0912;
-    --input: #8C7AA5;
+    --border: #4A4A4A;
+    --neo-shadow: #0D0D0D;
+    --input: #8A8A8A;
     --ring: var(--brand);
     --chart-1: #B9A0E8;
     --chart-2: #E694A8;
     --chart-3: #73C7BD;
     --chart-4: #8DAFE8;
     --chart-5: #E5BC7A;
-    --sidebar: #211C2C;
-    --sidebar-foreground: #EDE5F5;
+    --sidebar: #171717;
+    --sidebar-foreground: #ECECEC;
     --sidebar-primary: var(--brand);
     --sidebar-primary-foreground: var(--brand-foreground);
-    --sidebar-accent: #40334F;
-    --sidebar-accent-foreground: #EDE5F5;
+    --sidebar-accent: #3A3A3A;
+    --sidebar-accent-foreground: #ECECEC;
     --sidebar-border: var(--border);
     --sidebar-ring: var(--brand);
 }
@@ -176,7 +176,7 @@
 
 @layer components {
   .pixel-office {
-    border: 2px solid var(--border);
+    border: 1px solid var(--border);
     box-shadow: 4px 4px 0 var(--border);
   }
 
@@ -203,7 +203,7 @@
     padding: clamp(1.25rem, 3vw, 2rem);
     color: var(--office-foreground, #EDE5F5);
     background: var(--office-sky, #211C2C);
-    border-bottom: 2px solid var(--border);
+    border-bottom: 1px solid var(--border);
   }
 
   .office-skyline {
@@ -243,7 +243,7 @@
   .office-sky.office-brand {
     flex: none;
     padding: .75rem;
-    border: 2px solid var(--sidebar-border);
+    border: 1px solid var(--sidebar-border);
   }
 
   .office-brand .office-skyline {
@@ -269,7 +269,7 @@
     align-items: center;
     gap: .65rem;
     min-width: 0;
-    border: 2px solid var(--border);
+    border: 1px solid var(--border);
     padding: .55rem;
     text-align: start;
     background: var(--background);
@@ -283,7 +283,7 @@
     height: 2.5rem;
     flex: none;
     background: var(--office-scene, #282333);
-    border: 2px solid var(--office-scene-border, #5F526F);
+    border: 1px solid var(--office-scene-border, #5F526F);
   }
 
   .desk-monitor {
@@ -330,12 +330,12 @@
 /* Raised surfaces and press feedback use the same offset in both themes. */
 @layer components {
   .neo-surface {
-    border: 2px solid var(--border);
+    border: 1px solid var(--border);
     box-shadow: 4px 4px 0 var(--neo-shadow);
   }
 
   .neo-button {
-    border: 2px solid var(--border);
+    border: 1px solid var(--border);
   }
 
   :is(.neo-button, .office-desk, [role="tablist"] [role="tab"]) {

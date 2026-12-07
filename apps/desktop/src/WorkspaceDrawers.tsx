@@ -174,8 +174,8 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
   const shown = listing?.entries.filter((entry) => entry.name.toLowerCase().includes(query.trim().toLowerCase())) ?? [];
   return (
     <div className="grid h-full min-h-0" style={{ gridTemplateColumns: `${listWidth}px 1rem minmax(0,1fr)`, "--list-w": `${listWidth}px` } as React.CSSProperties}>
-      <div className="flex min-h-0 flex-col border-2">
-        <div className="flex shrink-0 flex-col gap-2 border-b-2 bg-popover p-2">
+      <div className="flex min-h-0 flex-col border">
+        <div className="flex shrink-0 flex-col gap-2 border-b bg-popover p-2">
           <div className="flex items-center gap-2">
             <Button variant="outline" size="icon" aria-label="Parent directory" disabled={!path}
               onClick={() => navigate(path.split("/").slice(0, -1).join("/"))}><ArrowLeft aria-hidden /></Button>
@@ -241,7 +241,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
         <>
           <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
           <div role="menu" aria-label={menu.entry ? `Actions for ${menu.entry.name}` : "Folder actions"}
-            className="fixed z-50 flex min-w-40 flex-col border-2 bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }}
+            className="fixed z-50 flex min-w-40 flex-col border bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }}
             onKeyDown={(e) => { if (e.key === "Escape") setMenu(null); }}>
             {([
               !menu.entry && { label: "New file", run: () => (setMenu(null), setCreating({ directory: false, name: "" })) },
@@ -270,7 +270,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
       <ResizeHandle label="Resize file list" value={listWidth} min={LIST_MIN} max={LIST_MAX} onChange={setListWidth} />
       {open
         ? <section aria-label="Selected file" className="flex min-h-0 min-w-0 flex-col"><FileContent workspace={workspace} sessionId={sessionId} title={title} path={open} /></section>
-        : <p className="border-2 border-dashed p-3 text-sm text-muted-foreground">Select a file to view it.</p>}
+        : <p className="border border-dashed p-3 text-sm text-muted-foreground">Select a file to view it.</p>}
     </div>
   );
 }
@@ -280,7 +280,7 @@ function SearchField({ label, value, onChange }: { label: string; value: string;
     <div className="relative">
       <Search aria-hidden className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <input type="search" aria-label={label} placeholder={label} value={value} onChange={(e) => onChange(e.target.value)}
-        className="h-7 w-full border-2 border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring" />
+        className="h-7 w-full border border-input bg-background pr-2 pl-7 text-xs outline-none focus-visible:border-ring" />
     </div>
   );
 }
@@ -313,8 +313,8 @@ function Changes({ workspace, sessionId, title }: Source) {
 
   return (
     <div className="grid h-full min-h-0 grid-cols-[minmax(12rem,20rem)_minmax(0,1fr)] gap-4">
-    <div className="flex min-h-0 flex-col border-2">
-      <div className="flex shrink-0 flex-col gap-2 border-b-2 bg-popover p-2">
+    <div className="flex min-h-0 flex-col border">
+      <div className="flex shrink-0 flex-col gap-2 border-b bg-popover p-2">
       <div className="flex items-center justify-between gap-2">
         <p className="min-w-0 break-all font-mono text-sm">{title}</p>
         <Button variant="outline" size="icon" aria-label="Refresh changes" onClick={() => {
@@ -354,7 +354,7 @@ function Changes({ workspace, sessionId, title }: Source) {
       </div>
     </div>
       {selected ? (
-        <section aria-label="Selected change" className="flex min-h-0 min-w-0 flex-col gap-2 border-2 p-3">
+        <section aria-label="Selected change" className="flex min-h-0 min-w-0 flex-col gap-2 border p-3">
           <h3 className="break-all font-heading text-sm font-semibold">{selected.path}</h3>
           {selected.status === "??" && <FileContent workspace={workspace} sessionId={sessionId} title={title} path={selected.path} note="New file, not tracked by Git yet." />}
           {diffError && <p role="alert" className="text-sm text-destructive">{diffError}</p>}
@@ -362,7 +362,7 @@ function Changes({ workspace, sessionId, title }: Source) {
           {diff !== null && (diff ? <DiffView path={selected.path} text={diff} /> : <p className="text-sm text-muted-foreground">No text diff available.</p>)}
         </section>
       ) : (
-        <p className="border-2 border-dashed p-3 text-sm text-muted-foreground">Select a file to see its changes.</p>
+        <p className="border border-dashed p-3 text-sm text-muted-foreground">Select a file to see its changes.</p>
       )}
     </div>
   );
@@ -426,7 +426,7 @@ function OpenElsewhere({ workspace, sessionId, path }: Omit<Source, "title"> & {
     api.openExternally(workspace.id, path, reveal, sessionId).catch((e) => setError(errorMessage(e)));
   };
   return (
-    <div className="flex flex-col items-center gap-3 border-2 p-8 text-center">
+    <div className="flex flex-col items-center gap-3 border p-8 text-center">
       <FileIcon name={path} className="size-12" />
       <p className="font-mono text-sm">{path.split("/").at(-1)}</p>
       <p className="text-xs text-muted-foreground">Orkivo does not preview this file. Open it with an app on this computer.</p>
@@ -463,7 +463,7 @@ function ZipContents({ workspace, sessionId, path }: Omit<Source, "title"> & { p
         {files.length.toLocaleString()} files · {size.toLocaleString()} bytes uncompressed
         {total > entries.length && ` · showing first ${entries.length.toLocaleString()} of ${total.toLocaleString()} entries`}
       </p>
-      <ul aria-label={`Contents of ${path}`} className="min-h-0 flex-1 overflow-auto border-2 font-mono text-xs">
+      <ul aria-label={`Contents of ${path}`} className="min-h-0 flex-1 overflow-auto border font-mono text-xs">
         {entries.map((e) => (
           <li key={e.name} className="flex items-center gap-2 px-2 py-0.5 hover:bg-muted">
             {e.dir ? <Folder aria-hidden className="size-4 shrink-0" /> : <FileIcon name={e.name} />}
@@ -494,13 +494,13 @@ function HtmlPreview({ workspace, sessionId, path }: Omit<Source, "title"> & { p
   if (url.error) return <p role="alert" className="text-sm text-destructive">{url.value}</p>;
   // allow-scripts without allow-same-origin: scripts run in an opaque origin with no access to Orkivo.
   if (/\.pdf$/i.test(path))
-    return <iframe title={`Preview of ${path}`} src={url.value} className="min-h-0 w-full flex-1 border-2" />;
+    return <iframe title={`Preview of ${path}`} src={url.value} className="min-h-0 w-full flex-1 border" />;
   if (MEDIA.test(path))
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto border-2 bg-[repeating-conic-gradient(#2a2733_0_25%,#211e2a_0_50%)] bg-[length:16px_16px] p-2">
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto border bg-[repeating-conic-gradient(#2a2733_0_25%,#211e2a_0_50%)] bg-[length:16px_16px] p-2">
         <img alt={`Preview of ${path}`} src={url.value} className="max-h-full max-w-full object-contain" />
       </div>
     );
   return <iframe title={`Preview of ${path}`} sandbox="allow-scripts" src={url.value} referrerPolicy="no-referrer"
-    className="min-h-0 w-full flex-1 border-2 bg-white" />;
+    className="min-h-0 w-full flex-1 border bg-white" />;
 }

@@ -252,7 +252,7 @@ function Share({ s }: { s: Scope }) {
               <section aria-label="Package contents" className="flex flex-col gap-2">
                 <p className="font-mono text-xs text-muted-foreground">{pkg.path}</p>
                 {pkg.preview.skills.map((k) => (
-                  <details key={k.name} className="border-2 p-2">
+                  <details key={k.name} className="border p-2">
                     <summary className="flex items-center gap-2">
                       <input type="checkbox" aria-label={`Import skill ${k.name}`} checked={skills.includes(k.name)} onChange={() => toggle(skills, setSkills, k.name)} />
                       Skill <span className="font-mono">{k.name}</span>
@@ -264,7 +264,7 @@ function Share({ s }: { s: Scope }) {
                   </details>
                 ))}
                 {pkg.preview.plugins.map((p) => (
-                  <label key={p.id} className="flex items-center gap-2 border-2 p-2">
+                  <label key={p.id} className="flex items-center gap-2 border p-2">
                     <input type="checkbox" checked={plugins.includes(p.id)} onChange={() => toggle(plugins, setPlugins, p.id)} />
                     Plugin <span className="font-mono">{p.id}</span>
                     <span className="text-xs text-muted-foreground">
@@ -367,7 +367,7 @@ export function Plugins() {
   };
   const VERB: Record<PluginAction, string> = { install: "Install", uninstall: "Remove", enable: "Enable", disable: "Disable", update: "Update" };
   const confirmPanel = pending && (
-    <div role="alertdialog" aria-label="Confirm plugin change" className="flex flex-col gap-2 border-2 border-warning bg-card p-3">
+    <div role="alertdialog" aria-label="Confirm plugin change" className="flex flex-col gap-2 border border-warning bg-card p-3">
       <p>
         {VERB[pending.action]} <span className="font-mono">{pending.id}</span>?
         {pending.action === "uninstall" && " Its saved data is kept."}
@@ -425,7 +425,7 @@ export function Plugins() {
                 {s.inv && !s.inv.pluginsError && s.inv.plugins.length === 0 && <p className="text-muted-foreground">No plugins installed.</p>}
                 <ul aria-label="Installed plugins" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
                   {s.inv?.plugins.map((p) => (
-                    <li key={p.id} className="shrink-0 border-2 p-2">
+                    <li key={p.id} className="shrink-0 border p-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-mono">{p.id}</span>
                         {p.version && p.version !== "unknown" && <span className="text-xs text-muted-foreground">{p.version}</span>}
@@ -579,7 +579,7 @@ function InstallSkill({ s }: { s: ReturnType<typeof useScope> }) {
         {!preview && <Button className="self-start" variant="outline" onClick={choose}>Choose skill folder…</Button>}
         {error && <p role="alert" className="text-destructive">{error}</p>}
         {preview && (
-          <div role="alertdialog" aria-label="Confirm skill install" className="flex flex-col gap-2 border-2 border-warning p-3">
+          <div role="alertdialog" aria-label="Confirm skill install" className="flex flex-col gap-2 border border-warning p-3">
             <p>
               Install <span className="font-mono">{preview.name}</span> ({preview.files} files, {Math.ceil(preview.bytes / 1024)} KiB)?
               {preview.description && <span className="block text-xs text-muted-foreground">{preview.description}</span>}

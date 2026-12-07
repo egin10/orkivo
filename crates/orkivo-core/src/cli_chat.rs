@@ -271,9 +271,13 @@ pub fn create(
     Ok(chat)
 }
 
+/// Tells Claude that Orkivo draws charts (Markdown.tsx renders ```chart blocks with Chart.js).
+pub const CHART_HINT: &str = "Orkivo shows charts: when a chart helps, write a fenced code block with the language `chart` containing a plain JSON Chart.js config ({\"type\": \"bar\"|\"line\"|\"pie\"|\"doughnut\"|\"radar\"|\"scatter\"|..., \"data\": {\"labels\": [...], \"datasets\": [{\"label\": ..., \"data\": [...]}]}, \"options\": {...}}). JSON only, no functions; colours are optional.";
+
 /// CLI arguments for one message; the prompt itself goes to stdin. `extra_dir` is another folder
 /// the AI may read (the chat's attachments when it works in a folder the user chose).
-/// `permission` is the approval helper's `--mcp-config`; without it Claude may edit files unasked.
+/// `permission` is the approval helper's `--mcp-config`: with it every action, Bash included, is
+/// asked in the chat; without it Claude may edit files unasked and Bash is disabled.
 pub fn args(chat: &Chat, extra_dir: Option<&str>, permission: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = match chat.provider {
         ProviderKind::ClaudeCode => [
@@ -282,8 +286,8 @@ pub fn args(chat: &Chat, extra_dir: Option<&str>, permission: Option<&str>) -> V
             "stream-json",
             "--verbose",
             "--include-partial-messages",
-            "--disallowedTools",
-            "Bash",
+            "--append-system-prompt",
+            CHART_HINT,
         ]
         .map(str::to_owned)
         .into_iter()
@@ -296,7 +300,13 @@ pub fn args(chat: &Chat, extra_dir: Option<&str>, permission: Option<&str>) -> V
                 "--permission-prompt-tool".into(),
                 chat_permission::TOOL.into(),
             ],
-            None => vec!["--permission-mode".into(), "acceptEdits".into()],
+            // Without the helper nobody could approve a command, so Bash stays off.
+            None => vec![
+                "--permission-mode".into(),
+                "acceptEdits".into(),
+                "--disallowedTools".into(),
+                "Bash".into(),
+            ],
         })
         .collect(),
         ProviderKind::Codex => [
@@ -856,6 +866,11 @@ mod tests {
         assert!(
             asks.windows(2)
                 .any(|w| w == ["--permission-mode", "default"])
+        );
+        assert!(!asks.iter().any(|a| a == "--disallowedTools"));
+        assert!(
+            asks.windows(2)
+                .any(|w| w == ["--append-system-prompt", CHART_HINT])
         );
         assert!(next.ends_with(&["resume".into(), "t1".into(), "-".into()]));
         assert!(check_model("--dangerous").is_err());

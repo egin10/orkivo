@@ -73,7 +73,7 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
     <>
       {version && <p aria-label="Installed Orkivo version" className="relative mt-1.5 font-mono text-xs font-normal tracking-normal">v{version}</p>}
       {release && toastRoot && createPortal(
-        <section aria-label="Orkivo update" className="pointer-events-auto border-2 border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
+        <section aria-label="Orkivo update" className="pointer-events-auto border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
           <div className="flex items-start justify-between gap-3">
             <div role="status" className="min-w-0 space-y-1 break-words">
               {status !== "installed" && <p className="font-semibold">Orkivo v{release.version} available</p>}

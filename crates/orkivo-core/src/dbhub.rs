@@ -276,9 +276,15 @@ pub fn save(dir: &Path, name: &str, dsn: &str, conn: &Connection) -> Result<Path
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     std::io::Write::write_all(&mut options.open(&path)?, config_toml(name, dsn).as_bytes())?;
-    let meta = serde_json::to_vec_pretty(conn).map_err(|e| Error::Io(e.to_string()))?;
-    std::fs::write(meta_path(dir, name), meta)?;
+    save_meta(dir, conn)?;
     Ok(path)
+}
+
+/// Rewrites only the metadata (such as the accounts); the stored DSN is untouched.
+pub fn save_meta(dir: &Path, conn: &Connection) -> Result<()> {
+    let meta = serde_json::to_vec_pretty(conn).map_err(|e| Error::Io(e.to_string()))?;
+    std::fs::write(meta_path(dir, check_name(&conn.name)?), meta)?;
+    Ok(())
 }
 
 pub fn list(dir: &Path) -> Vec<Connection> {

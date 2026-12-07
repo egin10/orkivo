@@ -313,13 +313,15 @@ export const api = {
   listAccounts: () => invoke<Account[]>("list_accounts"),
   dbhubList: () => invoke<DbhubConnection[]>("dbhub_list"),
   /** Commands that would run; they carry the config file path, never the DSN. */
-  dbhubPreview: (name: string, targets: DbhubTarget[]) => invoke<string[]>("dbhub_preview", { name, targets }),
+  dbhubPreview: (name: string, targets: DbhubTarget[], removed?: DbhubTarget[]) => invoke<string[]>("dbhub_preview", { name, targets, removed: removed ?? null }),
   /** Always read-only. */
   dbhubAdd: (name: string, dsn: string, targets: DbhubTarget[]) =>
     invoke<DbhubOutcome[]>("dbhub_add", { name, dsn, targets }),
   /** Saved path, or null when the dialog was cancelled. Passwords are removed. */
   dbhubExport: (names: string[]) => invoke<string | null>("dbhub_export", { names }),
   dbhubOpenImport: () => invoke<DbhubShared[] | null>("dbhub_open_import"),
+  dbhubSetTargets: (name: string, targets: DbhubTarget[]) =>
+    invoke<DbhubOutcome[]>("dbhub_set_targets", { name, targets }),
   dbhubRemove: (name: string) => invoke<DbhubOutcome[]>("dbhub_remove", { name }),
   /** `configDir` null creates a new empty folder in Orkivo's data folder. */
   addAccount: (provider: ProviderKind, name: string, configDir: string | null) =>

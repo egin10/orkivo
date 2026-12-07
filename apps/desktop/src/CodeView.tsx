@@ -68,7 +68,7 @@ function Editor({ path, label, info, children }: { path: string; label: string; 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border" style={{ background: C.bg, color: C.fg }}>
       <div className="flex shrink-0 items-end text-xs" style={{ background: C.bar }}>
-        <span className="flex items-center gap-1.5 border-t-2 border-brand px-3 py-1.5" style={{ background: C.bg }}>
+        <span className="flex items-center gap-1.5 border-t border-brand px-3 py-1.5" style={{ background: C.bg }}>
           <FileIcon name={path} className="size-3.5" />
           {parts.at(-1) ?? path}
         </span>

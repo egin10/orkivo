@@ -7,7 +7,7 @@ import { Input } from "@/components/ui/input";
 import { api, errorMessage, PROVIDERS, type Account, type ProviderKind } from "@/ipc";
 import { ModelSelect } from "@/ModelSelect";
 
-export const selectClass = "h-8 border-2 border-input bg-background px-2 text-sm";
+export const selectClass = "h-8 border border-input bg-background px-2 text-sm";
 
 /** Named provider logins (ADR 0013). Orkivo keeps only each login's folder and, for Claude, its default model. */
 export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
@@ -80,7 +80,7 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
                     <li className="text-sm text-muted-foreground">No accounts yet. Sessions use the provider's own login ({p.home}).</li>
                   )}
                   {mine.map((a) => (
-                    <li key={a.id} className="flex flex-wrap items-center gap-2 border-2 bg-card p-2">
+                    <li key={a.id} className="flex flex-wrap items-center gap-2 border bg-card p-2">
                       <span className="font-medium">{a.name}</span>
                       {a.isDefault && <Badge variant="secondary">default</Badge>}
                       <span className="mr-auto break-all font-mono text-xs text-muted-foreground">{a.configDir}</span>

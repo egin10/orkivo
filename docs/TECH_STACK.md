@@ -11,6 +11,7 @@ Status: Current baseline. Pinned versions live in `rust-toolchain.toml`, `Cargo.
 | State | Zustand | Add only if needed; avoid duplicate server state |
 | Async | Tokio | Bounded channels, cancellation, blocking work isolated |
 | Terminal | portable-pty + xterm.js | Verify PTY and ConPTY support on target OS |
+| Chat charts | Chart.js 4.6.3 (MIT), loaded on demand | Renders plain JSON ```chart blocks only (ADR 0020) |
 | Storage | SQLite + SQLx | Migrations, WAL only after testing, local data directory |
 | Credentials | OS credential store | Evaluate keyring crate and Linux Secret Service availability |
 | Serialization | Serde | Explicit DTOs, no secret serialization |
@@ -36,6 +37,7 @@ CachyOS Linux x64 primary; Mac mini M2 native macOS ARM64 secondary; Windows x64
 - https://v2.tauri.app/develop/sidecar/
 - https://doc.rust-lang.org/cargo/reference/workspaces.html
 - https://docs.rs/portable-pty/
+- https://www.chartjs.org/docs/latest/
 - https://xtermjs.org/
 - https://docs.rs/sqlx/
 - https://code.claude.com/docs/

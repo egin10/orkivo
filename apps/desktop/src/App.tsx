@@ -2,7 +2,7 @@ import finishedSound from "./agent-finished.wav";
 import askingSound from "./agent-asking.wav";
 import { Tabs } from "@base-ui/react/tabs";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, Database, FolderKanban, LayoutDashboard, MessagesSquare, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
+import { Bot, Code, Database, FolderKanban, LayoutDashboard, MessagesSquare, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,9 +16,9 @@ import { Plugins, Skills } from "@/Extensions";
 import { Databases } from "@/Databases";
 import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
-import { ProviderIcon, Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
+import { ProviderIcon, Agents, AgentFinishedToast, ChatFinishedToast, WorkingChats, type AgentCompletion, type ChatCompletion } from "@/Agents";
 import { AppUpdates } from "@/AppUpdates";
-import { Chats } from "@/Chats";
+import { Chats, type ChatActivity } from "@/Chats";
 import { Office } from "@/Office";
 import { PrivacyCard } from "@/Privacy";
 import { HostCard } from "@/Host";
@@ -34,7 +34,7 @@ const SECTIONS = [
 ] as const;
 const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Databases: Database, Spaces: SquareTerminal, Chats: MessagesSquare } as const;
 type Section = (typeof SECTIONS)[number] | "Settings";
-const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "General"] as const;
+const SETTINGS_TABS = ["General", "Accounts", "Plugins", "Skills"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 function useTheme() {
@@ -48,9 +48,16 @@ function useTheme() {
   return [dark, () => setDark((d) => !d)] as const;
 }
 
+/** Simple (default) hides Spaces and the Agents list; kept like the theme. A new key so the old Phase 04 "mode" value is not reused. */
+function useDeveloperMode() {
+  const [developer, setDeveloper] = useState(() => localStorage.getItem("orkivo.mode") === "developer");
+  useEffect(() => localStorage.setItem("orkivo.mode", developer ? "developer" : "simple"), [developer]);
+  return [developer, () => setDeveloper((d) => !d)] as const;
+}
+
 export default function App() {
   const [section, setSection] = useState<Section>("Overview");
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>("Accounts");
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("General");
   // Accounts lives in Settings; other pages still link to it by name.
   const navigate = useCallback((page: "Accounts" | "Workspaces") => {
     if (page === "Accounts") {
@@ -59,6 +66,11 @@ export default function App() {
     } else setSection(page);
   }, []);
   const [dark, toggleTheme] = useTheme();
+  const [developer, toggleDeveloper] = useDeveloperMode();
+  // Agent toasts and sounds are for Developer mode only; read inside the stable receiveLive.
+  const developerRef = useRef(developer);
+  useEffect(() => { developerRef.current = developer; }, [developer]);
+  const sections = developer ? SECTIONS : SECTIONS.filter((s) => s !== "Spaces");
   // Spaces: "" = this computer, otherwise an SSH host id.
   const [space, setSpace] = useState("");
   const [hosts, setHosts] = useState<SshHost[]>();
@@ -84,7 +96,7 @@ export default function App() {
     });
     previousLive.current = sessions;
     setLive(sessions);
-    if (incoming.length) {
+    if (incoming.length && developerRef.current) {
       setNotifications((current) => [...current, ...incoming].slice(-3));
       const source = incoming.some(({ kind }) => kind === "asking") ? askingSound : finishedSound;
       if (typeof Audio !== "undefined") void new Audio(source).play()?.catch(() => {});
@@ -116,8 +128,22 @@ export default function App() {
     setSessionRequest((r) => ({ workspaceId: workspace.id, shell: true, n: (r?.n ?? 0) + 1 }));
     setSection("Spaces");
   };
+  const [chatActivity, setChatActivity] = useState<ChatActivity>({ open: 0, working: [] });
+  const [chatFocus, setChatFocus] = useState<{ id: string; n: number } | null>(null);
+  const openChatTab = (id: string) => { setChatFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })); setSection("Chats"); };
+  const [chatNotes, setChatNotes] = useState<ChatCompletion[]>([]);
+  const chatFinished = useCallback((chatId: string, title: string, failed: boolean) => {
+    setChatNotes((n) => [...n, { id: `${chatId}:${Date.now()}`, chatId, title, failed }].slice(-3));
+    if (typeof Audio !== "undefined") void new Audio(finishedSound).play()?.catch(() => {});
+  }, []);
+  const dismissChatNote = useCallback((id: string) => setChatNotes((n) => n.filter((x) => x.id !== id)), []);
+  const [chatStart, setChatStart] = useState<{ folder: string; n: number } | null>(null);
+  const openChat = (workspace: Workspace) => {
+    setChatStart((c) => ({ folder: workspace.rootPath!, n: (c?.n ?? 0) + 1 }));
+    setSection("Chats");
+  };
   const searchItems: SearchItem[] = [
-    ...SECTIONS.map((page) => {
+    ...sections.map((page) => {
       const Icon = SECTION_ICONS[page];
       return { id: `page-${page}`, label: page, kind: "Page", icon: <Icon />, run: () => { if (page === "Spaces") setSpace(""); setSection(page); } };
     }),
@@ -125,25 +151,25 @@ export default function App() {
       id: `settings-${tab}`, label: tab, kind: "Settings", icon: <SettingsIcon />,
       run: () => { setSettingsTab(tab); setSection("Settings"); },
     })),
-    ...Object.entries(live).map(([key, agent]) => ({
+    ...Object.entries(developer ? live : {}).map(([key, agent]) => ({
       id: `agent-${key}`, label: [agent.workspace, agent.account].filter(Boolean).join(" – "), kind: "Agent", icon: <Bot />,
       run: () => openTerminal(key),
     })),
     ...searchWorkspaces.filter((w) => w.rootPath).map((w) => ({
       id: `ws-${w.id}`, label: w.name, kind: "Workspace", icon: <SquareTerminal />, run: () => openShell(w),
     })),
-    { id: "space-local", label: "Local", kind: "Space", icon: <Monitor />, run: () => { setSpace(""); setSection("Spaces"); } },
-    ...(hosts ?? []).map((host) => ({
+    ...(developer ? [{ id: "space-local", label: "Local", kind: "Space", icon: <Monitor />, run: () => { setSpace(""); setSection("Spaces"); } }] : []),
+    ...(developer ? hosts ?? [] : []).map((host) => ({
       id: `host-${host.id}`, label: host.name, kind: "SSH host", icon: <Server />,
       run: () => { setSpace(host.id); setSection("Spaces"); },
     })),
   ];
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
-      <nav aria-label="Main" className="flex w-36 shrink-0 flex-col gap-1 overflow-hidden border-r-2 border-sidebar-border bg-sidebar p-3 text-sidebar-foreground [&_.text-sm]:text-[12px] [&_.text-xs]:text-[11px] [&_button_svg:not([class*='size-'])]:size-3.5">
+      <nav aria-label="Main" className="flex w-36 shrink-0 flex-col gap-1 overflow-hidden border-r border-sidebar-border bg-sidebar p-3 text-sidebar-foreground [&_.text-sm]:text-[12px] [&_.text-xs]:text-[11px] [&_button_svg:not([class*='size-'])]:size-3.5">
         <SearchBox items={searchItems} onOpen={() => void api.listWorkspaces().then(setSearchWorkspaces, () => {})} />
         <ul aria-label="Pages" className="flex shrink-0 flex-col gap-0.5">
-          {SECTIONS.map((s) => {
+          {sections.map((s) => {
             const Icon = SECTION_ICONS[s];
             return (
               <li key={s}>
@@ -156,6 +182,9 @@ export default function App() {
                   onClick={() => { if (s === "Spaces") setSpace(""); setSection(s); }}
                 >
                   <Icon aria-hidden /> {s}
+                  {s === "Chats" && chatActivity.open > 0 && (
+                    <span aria-label={`${chatActivity.open} open chats`} className="ml-auto rounded-sm bg-brand/20 px-1 font-mono text-[10px] text-brand">{chatActivity.open}</span>
+                  )}
                   {s === "Databases" && dbCount > 0 && (
                     <span aria-label={`${dbCount} DBHub connections`} className="ml-auto rounded-sm bg-brand/20 px-1 font-mono text-[10px] text-brand">{dbCount}</span>
                   )}
@@ -188,8 +217,8 @@ export default function App() {
             );
           })}
         </ul>
-        <Agents live={live} onSession={openTerminal} />
-        <div className="flex shrink-0 items-center gap-1 border-t-2 border-sidebar-border pt-2">
+        {developer ? <Agents live={live} onSession={openTerminal} /> : <WorkingChats chats={chatActivity.working} onOpen={openChatTab} />}
+        <div className="flex shrink-0 items-center gap-1 border-t border-sidebar-border pt-2">
           <Button variant="ghost" size="icon" aria-label="Settings" title="Settings"
             className="aria-[current=page]:bg-sidebar-accent"
             aria-current={section === "Settings" ? "page" : undefined} onClick={() => setSection("Settings")}>
@@ -198,6 +227,10 @@ export default function App() {
           <Button variant="ghost" size="icon" aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
             title={dark ? "Light mode" : "Dark mode"} onClick={toggleTheme}>
             {dark ? <Sun aria-hidden /> : <Moon aria-hidden />}
+          </Button>
+          <Button variant="ghost" size="icon" aria-label={developer ? "Switch to simple mode" : "Switch to developer mode"}
+            title={developer ? "Developer mode (click for Simple)" : "Simple mode (click for Developer)"} onClick={() => { if (developer && section === "Spaces") setSection("Overview"); toggleDeveloper(); }}>
+            {developer ? <Code aria-hidden /> : <MessagesSquare aria-hidden />}
           </Button>
         </div>
       </nav>
@@ -217,21 +250,21 @@ export default function App() {
           </div>
         </header>
         {section === "Overview" && (
-          <Office live={live} onSession={openTerminal} onWorkspace={openShell} onManage={() => setSection("Workspaces")}>
+          <Office live={live} onSession={openTerminal} onWorkspace={developer ? openShell : openChat} onManage={() => setSection("Workspaces")}>
             <AccountUsage live={live}
               onSession={openTerminal} />
           </Office>
         )}
-        {section === "Workspaces" && <Workspaces onStartSession={setLaunchWorkspace} onTerminal={openShell} />}
+        {section === "Workspaces" && <Workspaces onStartSession={developer ? setLaunchWorkspace : undefined} onChat={openChat} onTerminal={developer ? openShell : undefined} />}
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
         <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} onTabs={setTabs} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
           space={space} hosts={hosts} />
         {section === "Databases" && <Databases onChange={setDbCount} />}
         {/* Kept mounted so a reply keeps streaming while another page is shown. */}
-        <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} /></div>
+        <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} startIn={chatStart} focus={chatFocus} onActivity={setChatActivity} onFinished={chatFinished} /></div>
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
         {!isSessions && (
-          <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-border pt-2 font-mono text-xs text-muted-foreground">
+          <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-2 font-mono text-xs text-muted-foreground">
             <span>Local machine</span>
             <span>{Object.keys(live).length ? `${Object.keys(live).length} active` : "No active terminal"}</span>
           </footer>
@@ -250,7 +283,8 @@ export default function App() {
           }} />
       )}
       <div ref={setToastRoot} className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
-        {notifications.map((notification) => (
+        {chatNotes.map((note) => <ChatFinishedToast key={note.id} completion={note} onDismiss={dismissChatNote} onOpen={openChatTab} />)}
+        {developer && notifications.map((notification) => (
           <AgentFinishedToast key={notification.id} completion={notification} onDismiss={dismissNotification}
             onSession={live[notification.key]?.id === notification.agent.id ? openTerminal : undefined} />
         ))}
@@ -373,7 +407,7 @@ function HostsDialog({ hosts, onChange }: { hosts: SshHost[]; onChange: () => vo
 function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) => void }) {
   return (
     <Tabs.Root value={tab} onValueChange={(value) => onTab(value as SettingsTab)} className="flex min-h-0 flex-1 flex-col gap-3">
-      <Tabs.List aria-label="Settings sections" className="flex shrink-0 gap-2 border-b-2 border-border pb-1">
+      <Tabs.List aria-label="Settings sections" className="flex shrink-0 gap-2 border-b border-border pb-1">
         {SETTINGS_TABS.map((name) => (
           <Tabs.Tab key={name} value={name} className="px-3 py-1.5 text-sm font-medium text-muted-foreground data-active:bg-accent data-active:text-foreground">
             {name}
@@ -394,7 +428,7 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
   );
 }
 
-function Workspaces({ onStartSession, onTerminal }: { onStartSession: (workspace: Workspace) => void; onTerminal: (workspace: Workspace) => void }) {
+function Workspaces({ onStartSession, onChat, onTerminal }: { onStartSession?: (workspace: Workspace) => void; onChat: (workspace: Workspace) => void; onTerminal?: (workspace: Workspace) => void }) {
   const [items, setItems] = useState<Workspace[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -462,10 +496,13 @@ function Workspaces({ onStartSession, onTerminal }: { onStartSession: (workspace
               )}
             </div>
             {w.rootPath && <>
-              <Button variant="outline" size="icon" aria-label={`Open terminal in ${w.name}`} title="Open terminal"
-                onClick={() => onTerminal(w)}><SquareTerminal aria-hidden /></Button>
-              <Button size="icon" aria-label={`New agent in ${w.name}`} title="New agent"
-                onClick={() => onStartSession(w)}><Bot aria-hidden /></Button>
+              {onTerminal && <Button variant="outline" size="icon" aria-label={`Open terminal in ${w.name}`} title="Open terminal"
+                onClick={() => onTerminal(w)}><SquareTerminal aria-hidden /></Button>}
+              {onStartSession
+                ? <Button size="icon" aria-label={`New agent in ${w.name}`} title="New agent"
+                  onClick={() => onStartSession(w)}><Bot aria-hidden /></Button>
+                : <Button size="icon" aria-label={`New chat in ${w.name}`} title="New chat in this folder"
+                  onClick={() => onChat(w)}><MessagesSquare aria-hidden /></Button>}
             </>}
             <RenameWorkspace w={w} onDone={reload} />
             <RemoveWorkspace w={w} onDone={reload} />

@@ -563,24 +563,29 @@ async fn dbhub_open_import() -> R<Option<Vec<dbhub::Shared>>> {
     Ok(Some(dbhub::parse_import(&bytes)?))
 }
 
-/// Provider commands that `dbhub_add` would run; they carry the config path, never the DSN.
+/// Provider commands that `dbhub_add` (for `targets`) or `dbhub_set_targets` (also `removed`)
+/// would run; they carry the config path, never the DSN.
 #[tauri::command]
 fn dbhub_preview<Rt: tauri::Runtime>(
     app: tauri::AppHandle<Rt>,
     name: String,
     targets: Vec<dbhub::Target>,
+    removed: Option<Vec<dbhub::Target>>,
 ) -> R<Vec<String>> {
     let name = dbhub::check_name(&name)?;
     let path = dbhub::config_path(&dbhub_dir(&app)?, name);
+    let line = |t: &dbhub::Target, args: Vec<String>| {
+        format!("{} {}", t.provider.executable(), args.join(" "))
+    };
     Ok(targets
         .iter()
-        .map(|t| {
-            format!(
-                "{} {}",
-                t.provider.executable(),
-                dbhub::add_args(t.provider, name, &path).join(" ")
-            )
-        })
+        .map(|t| line(t, dbhub::add_args(t.provider, name, &path)))
+        .chain(
+            removed
+                .iter()
+                .flatten()
+                .map(|t| line(t, dbhub::remove_args(t.provider, name))),
+        )
         .collect())
 }
 
@@ -638,6 +643,69 @@ async fn dbhub_add<Rt: tauri::Runtime>(
     } else {
         dbhub::save(&dir, &name, &dsn, &conn)?;
     }
+    Ok(outcomes)
+}
+
+/// Changes which accounts have the connection: registers it in added ones and unregisters it from
+/// removed ones. A failed account keeps its previous state; the DSN is not needed or changed.
+#[tauri::command]
+async fn dbhub_set_targets<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    name: String,
+    targets: Vec<dbhub::Target>,
+) -> R<Vec<DbhubOutcome>> {
+    if targets.is_empty() {
+        return Err(orkivo_core::Error::InvalidInput(
+            "choose at least one account (remove the connection instead)".into(),
+        )
+        .into());
+    }
+    let dir = dbhub_dir(&app)?;
+    let mut conn = dbhub::get(&dir, &name)?;
+    let path = dbhub::config_path(&dir, &conn.name);
+    let added: Vec<_> = targets
+        .iter()
+        .filter(|t| !conn.targets.contains(t))
+        .cloned()
+        .collect();
+    let removed: Vec<_> = conn
+        .targets
+        .iter()
+        .filter(|t| !targets.contains(t))
+        .cloned()
+        .collect();
+    let mut outcomes = Vec::new();
+    for (target, add) in added
+        .into_iter()
+        .map(|t| (t, true))
+        .chain(removed.into_iter().map(|t| (t, false)))
+    {
+        let args = if add {
+            dbhub::add_args(target.provider, &conn.name, &path)
+        } else {
+            dbhub::remove_args(target.provider, &conn.name)
+        };
+        let result = match account_home(&store, target.provider, target.account_id.clone()).await {
+            Ok(home) => dbhub::run(&store, target.provider, home.as_deref(), &args)
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.message),
+        };
+        if result.is_ok() {
+            if add {
+                conn.targets.push(target.clone());
+            } else {
+                conn.targets.retain(|t| t != &target);
+            }
+        }
+        outcomes.push(DbhubOutcome {
+            target,
+            ok: result.is_ok(),
+            message: result.err().unwrap_or_default(),
+        });
+    }
+    dbhub::save_meta(&dir, &conn)?;
     Ok(outcomes)
 }
 
@@ -1782,6 +1850,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         dbhub_preview,
         dbhub_add,
         dbhub_remove,
+        dbhub_set_targets,
         dbhub_export,
         dbhub_open_import,
         stop_orphan_shells,
