@@ -4,6 +4,8 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-07
+
 ### Added
 - Chats: Claude may run shell commands after you allow each one, so it can read files it could not open directly (such as large PDFs). Without the approval helper Bash stays off.
 - Chats: replies show Markdown tables, code blocks with their language and a Copy button, and horizontal rules, in old chats too.
