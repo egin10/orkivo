@@ -18,18 +18,6 @@ Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agen
 
 <p align="center"><img src="docs/assets/screenshots/tour.gif" width="900" alt="Tour of Orkivo: Overview, Spaces with an agent and a shell, Files, Changes, Plugins and Databases"></p>
 
-## Screenshots
-
-| Spaces: an agent and a shell side by side | Overview: workspaces, agents and usage |
-|---|---|
-| <img src="docs/assets/screenshots/spaces.png" alt="Spaces with a Claude Code session and a split shell"> | <img src="docs/assets/screenshots/overview.png" alt="Overview with workspaces and per-account usage"> |
-| **Files**: VS Code style viewer | **Changes**: Git diff of the active pane's folder |
-| <img src="docs/assets/screenshots/files.png" alt="Files drawer showing a Rust file"> | <img src="docs/assets/screenshots/changes.png" alt="Changes drawer showing a diff"> |
-| **Plugins**: per account, with update and share | **Databases**: read-only DBHub connections |
-| <img src="docs/assets/screenshots/plugins.png" alt="Installed plugins for an account"> | <img src="docs/assets/screenshots/databases.png" alt="Databases page with two read-only connections"> |
-
-<sub>Screenshots use sample workspaces, accounts and terminal output.</sub>
-
 ## What you can do
 
 | Use it for | What Orkivo gives you |
