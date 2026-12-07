@@ -234,7 +234,16 @@ async fn open_file_preview(
         );
     }
     let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
-    workspace_inspector::read_asset(&root, &path, PREVIEW_MAX)?;
+    Ok(register_preview(&roots, root, &path)?)
+}
+
+/// Checks `path` (relative to `root`) can be served and returns its preview URL.
+fn register_preview(
+    roots: &PreviewRoots,
+    root: String,
+    path: &str,
+) -> Result<String, orkivo_core::Error> {
+    workspace_inspector::read_asset(&root, path, PREVIEW_MAX)?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     let mut map = roots.0.lock().unwrap();
     // Bounded: old previews stop resolving once many newer ones exist.
@@ -244,6 +253,29 @@ async fn open_file_preview(
     map.insert(token.clone(), root);
     let encoded: Vec<String> = path.split('/').map(percent_encode).collect();
     Ok(format!("{}/{token}/{}", preview_base(), encoded.join("/")))
+}
+
+/// Preview URL for a file a chat reply mentions: a page, image or PDF inside the chat's folder.
+/// `path` is relative to that folder or an absolute path inside it.
+#[tauri::command]
+fn chat_file_preview<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    roots: State<'_, PreviewRoots>,
+    id: String,
+    path: String,
+) -> R<String> {
+    if !previewable(&path) {
+        return Err(
+            orkivo_core::Error::InvalidInput("This file type has no preview.".into()).into(),
+        );
+    }
+    let chat = cli_chat::get(&chats_dir(&app)?, &id)?;
+    let folder = chat.folder.trim_end_matches(['/', '\\']);
+    let rel = path
+        .strip_prefix(folder)
+        .map(|r| r.trim_start_matches(['/', '\\']))
+        .unwrap_or(&path);
+    Ok(register_preview(&roots, chat.folder.clone(), rel)?)
 }
 
 /// Files Orkivo hands to the user's own apps instead of previewing: web pages, office documents,
@@ -1161,6 +1193,38 @@ fn chat_get<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>, id: String) -> R<cli_
     Ok(cli_chat::get(&chats_dir(&app)?, &id)?)
 }
 
+/// The chat folder's `CLAUDE.md` / `AGENTS.md`, shared by every chat in that folder.
+#[tauri::command]
+fn chat_memory_get<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    id: String,
+) -> R<cli_chat::ProjectMemory> {
+    Ok(cli_chat::get_memory(&chats_dir(&app)?, &id)?)
+}
+
+#[tauri::command]
+fn chat_memory_set<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    id: String,
+    content: String,
+) -> R<cli_chat::ProjectMemory> {
+    Ok(cli_chat::set_memory(&chats_dir(&app)?, &id, &content)?)
+}
+
+/// Model for the chat's next replies; refused while a reply is running.
+#[tauri::command]
+fn chat_set_model<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    runs: State<'_, ChatRuns>,
+    id: String,
+    model: String,
+) -> R<cli_chat::Chat> {
+    if runs.0.lock().unwrap().contains_key(&id) {
+        return Err(orkivo_core::Error::Conflict("Wait for the reply to finish.".into()).into());
+    }
+    Ok(cli_chat::set_model(&chats_dir(&app)?, &id, &model)?)
+}
+
 /// New chat for an account; `folder` null gives it a private empty folder.
 #[tauri::command]
 async fn chat_create<Rt: tauri::Runtime>(
@@ -1239,8 +1303,12 @@ async fn chat_pick_files() -> Vec<String> {
 
 /// The user's Allow / Deny for an action a chat reply asked about.
 #[tauri::command]
-fn chat_permission(id: String, allow: bool) -> R<()> {
-    Ok(cli_chat::answer_permission(&id, allow)?)
+fn chat_permission(
+    id: String,
+    allow: bool,
+    answers: Option<std::collections::HashMap<String, String>>,
+) -> R<()> {
+    Ok(cli_chat::answer_permission(&id, allow, answers)?)
 }
 
 #[tauri::command]
@@ -1353,7 +1421,10 @@ async fn list_models(
         ProviderKind::Codex => {
             Ok(orkivo_core::usage::codex_models(&store, account_id.as_deref()).await?)
         }
-        ProviderKind::ClaudeCode => Ok(orkivo_core::usage::claude_models()),
+        ProviderKind::ClaudeCode => {
+            let home = account_home(&store, provider, account_id).await?;
+            Ok(orkivo_core::usage::claude_models(&store, home.as_deref()).await?)
+        }
     }
 }
 
@@ -1840,6 +1911,10 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         chat_send,
         chat_stop,
         chat_permission,
+        chat_file_preview,
+        chat_set_model,
+        chat_memory_get,
+        chat_memory_set,
         chat_pick_files,
         chat_delete,
         session_branch,

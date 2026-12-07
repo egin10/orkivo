@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUp, Check, FileText, FolderOpen, Globe, Paperclip, PencilLine, Plug, Plus, Search, Square, SquareTerminal, Trash2, X } from "lucide-react";
+import { documentDir } from "@tauri-apps/api/path";
+import { ArrowUp, BookOpen, Check, FileText, FolderOpen, Globe, Paperclip, PencilLine, Plug, Plus, Search, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
+import { ConfirmDialog, Dialog, DialogContent, type ConfirmRequest } from "@/components/ui/dialog";
 import { ModelSelect } from "@/ModelSelect";
-import { Markdown } from "@/Markdown";
-import { api, errorMessage, PROVIDERS, type Account, type ChatMsg, type ChatStep, type CliChat, type CliChatSummary, type ProviderKind } from "@/ipc";
+import { FilePreview, Markdown } from "@/Markdown";
+import { api, type AgentQuestion, errorMessage, PROVIDERS, type Account, type ChatMsg, type ChatStep, type CliChat, type CliChatSummary, type ProviderKind } from "@/ipc";
 
 const OPEN_KEY = "orkivo.chats.open";
 const NEW = "new";
@@ -13,7 +14,7 @@ const STEP_ICONS = { read: FileText, edit: PencilLine, search: Search, web: Glob
 const pill = "h-8 max-w-56 truncate rounded-full border bg-background px-3 text-xs text-muted-foreground hover:text-foreground";
 
 type Target = { provider: ProviderKind; accountId: string | null };
-type Ask = { id: string; tool: string; step: ChatStep; detail: string; answer?: "allow" | "session" | "deny" };
+type Ask = { id: string; tool: string; step: ChatStep; detail: string; questions?: AgentQuestion[]; answer?: "allow" | "session" | "deny"; answers?: Record<string, string> };
 type Pending = ChatMsg & { asks: Ask[] };
 const targetKey = (t: Target) => `${t.provider}/${t.accountId ?? ""}`;
 const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
@@ -21,11 +22,12 @@ const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ??
 function useTargets() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   useEffect(() => { void api.listAccounts().then(setAccounts, () => {}); }, []);
-  const providerLabel = (kind: ProviderKind) => PROVIDERS.find((p) => p.kind === kind)?.label ?? kind;
+  // Short: "Claude - gin", "Codex - default".
+  const providerLabel = (kind: ProviderKind) => (kind === "claudeCode" ? "Claude" : "Codex");
   // Claude Code's default login comes first: it is what most people already use.
   const targets = [
-    ...PROVIDERS.map((p) => ({ target: { provider: p.kind, accountId: null } as Target, label: `${p.label} · default login` })),
-    ...accounts.map((a) => ({ target: { provider: a.providerKind, accountId: a.id } as Target, label: `${providerLabel(a.providerKind)} · ${a.name}` })),
+    ...PROVIDERS.map((p) => ({ target: { provider: p.kind, accountId: null } as Target, label: `${providerLabel(p.kind)} - default` })),
+    ...accounts.map((a) => ({ target: { provider: a.providerKind, accountId: a.id } as Target, label: `${providerLabel(a.providerKind)} - ${a.name}` })),
   ];
   const label = (t: Target) => targets.find((x) => targetKey(x.target) === targetKey(t))?.label ?? providerLabel(t.provider);
   return { targets, label };
@@ -58,7 +60,7 @@ export function Chats({ visible, startIn, focus, onActivity, onFinished, onAskin
   const [startSeen, setStartSeen] = useState(0);
   if (startIn && startIn.n !== startSeen) { setStartSeen(startIn.n); setSelected(NEW); }
   const [focusSeen, setFocusSeen] = useState(0);
-  if (focus && focus.n !== focusSeen) { setFocusSeen(focus.n); setSelected(focus.id); }
+  if (focus && focus.n !== focusSeen) { setFocusSeen(focus.n); setSelected(focus.id); setOpen((o) => o.includes(focus.id) ? o : [...o, focus.id]); }
   const [working, setWorking] = useState<string[]>([]);
   const report = useRef(onActivity);
   useEffect(() => { report.current = onActivity; });
@@ -107,7 +109,7 @@ export function Chats({ visible, startIn, focus, onActivity, onFinished, onAskin
             onDeleted={(id) => { close(id); void reloadRecent(); }} />
         )}
         {open.map((id) => (
-          <ChatView key={id} id={id} visible={visible && selected === id} label={label}
+          <ChatView key={id} id={id} visible={visible && selected === id} jump={focus?.id === id ? focusSeen : 0} label={label}
             takeFirst={() => { const f = firstMessage.current.get(id); firstMessage.current.delete(id); return f; }}
             onTitle={(title) => setTitles((t) => t[id] === title ? t : { ...t, [id]: title })}
             onSaved={() => void reloadRecent()}
@@ -134,6 +136,11 @@ function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart,
   const [key, setKey] = useState("");
   const [model, setModel] = useState("");
   const [folder, setFolder] = useState<string | null>(initialFolder);
+  // Default: the user's Documents folder (Windows, macOS and Linux), still changeable.
+  useEffect(() => {
+    if (initialFolder) return;
+    void documentDir().then((dir) => { if (dir) setFolder((f) => f ?? dir); }, () => {});
+  }, [initialFolder]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
@@ -141,6 +148,8 @@ function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart,
 
   const start = async (text: string, files: string[]) => {
     if (!chosen) return false;
+    // Required: files the AI creates are saved there.
+    if (!folder) { setError("Choose a folder first: files the AI creates are saved there."); return false; }
     setBusy(true);
     setError("");
     try {
@@ -163,19 +172,18 @@ function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart,
     <div className="flex h-full flex-col items-center overflow-y-auto px-4">
       <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-6 py-10">
         <h2 className="text-center font-heading text-3xl font-semibold">What can I help you with?</h2>
-        <Composer visible={visible} busy={busy} autoFocus onSend={start} placeholder="Ask anything, or drop files here…"
+        <Composer visible={visible} busy={busy} autoFocus onSend={start} blocked={folder ? undefined : "Choose a folder first"} placeholder="Ask anything, or drop files here…"
+          model={chosen && <ModelSelect provider={chosen.provider} accountId={chosen.accountId} value={model} onChange={setModel}
+            defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model" />}
           footer={
             <>
-              <select aria-label="Account" className={pill} value={chosen ? targetKey(chosen) : ""}
+              <select aria-label="Account" className={`${pill} max-w-40`} value={chosen ? targetKey(chosen) : ""}
                 onChange={(e) => { setKey(e.target.value); setModel(""); }}>
                 {targets.map((t) => <option key={targetKey(t.target)} value={targetKey(t.target)}>{t.label}</option>)}
               </select>
-              {chosen && <ModelSelect provider={chosen.provider} accountId={chosen.accountId} value={model} onChange={setModel}
-                defaultLabel="Default model" className={pill} ariaLabel="Model" />}
-              <button type="button" className={pill} title={folder ?? "A private, empty folder for this chat"}
-                onClick={() => (folder ? setFolder(null) : void pickFolder())}>
-                <FolderOpen aria-hidden className="mr-1 inline size-3.5" />{folder ? baseName(folder) : "Private folder"}
-                {folder && <X aria-label="Use a private folder" className="ml-1 inline size-3" />}
+              <button type="button" className={`${pill} ${folder ? "" : "border-brand text-foreground"}`}
+                title={folder ?? "Required: the folder where the AI reads and saves files"} onClick={() => void pickFolder()}>
+                <FolderOpen aria-hidden className="mr-1 inline size-3.5" />{folder ? baseName(folder) : "Choose folder *"}
               </button>
             </>
           } />
@@ -212,8 +220,12 @@ function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart,
 }
 
 /** Message box with attachments (📎 or drag and drop); `onSend` resolves true when sent. */
-function Composer({ visible, busy, onSend, onStop, footer, placeholder, autoFocus }: {
+function Composer({ visible, busy, onSend, onStop, footer, model, placeholder, autoFocus, blocked }: {
   visible: boolean;
+  /** Why sending is not possible yet (Send is disabled and shows it). */
+  blocked?: string;
+  /** Model picker, shown beside the send button. */
+  model?: ReactNode;
   busy: boolean;
   onSend: (text: string, files: string[]) => Promise<boolean> | boolean;
   onStop?: () => void;
@@ -276,17 +288,20 @@ function Composer({ visible, busy, onSend, onStop, footer, placeholder, autoFocu
           onClick={() => void api.chatPickFiles().then(add, () => {})}><Paperclip aria-hidden /></Button>
         {footer}
         <span className="flex-1" />
+        {model}
         {busy && onStop
           ? <Button type="button" size="icon" variant="destructive" className="rounded-full" aria-label="Stop" title="Stop the reply" onClick={onStop}><Square aria-hidden /></Button>
-          : <Button type="submit" size="icon" className="rounded-full" aria-label="Send" title="Send (Enter)" disabled={busy || (!draft.trim() && files.length === 0)}><ArrowUp aria-hidden /></Button>}
+          : <Button type="submit" size="icon" className="rounded-full" aria-label="Send" title={blocked ?? "Send (Enter)"} disabled={busy || !!blocked || (!draft.trim() && files.length === 0)}><ArrowUp aria-hidden /></Button>}
       </div>
     </form>
   );
 }
 
-function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone, onAsk }: {
+function ChatView({ id, visible, jump = 0, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone, onAsk }: {
   id: string;
   visible: boolean;
+  /** Changes when a notification asks to show this chat; it then scrolls to the end. */
+  jump?: number;
   label: (t: Target) => string;
   takeFirst: () => { text: string; files: string[] } | undefined;
   onTitle: (title: string) => void;
@@ -317,19 +332,19 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
     let failed = false;
     try {
       const saved = await api.chatSend(id, text, files, (ev) => {
-        if (ev.kind !== "text" && ev.kind !== "step" && !allowed.current.has(ev.tool)) {
+        if (ev.kind !== "text" && ev.kind !== "step" && (!allowed.current.has(ev.tool) || ev.questions)) {
           parent.current.onAsk?.(parent.current.visible && document.hasFocus());
         }
         setPending((p) => {
         if (!p) return p;
         if (ev.kind === "text") return { ...p, text: p.text + ev.text };
         if (ev.kind === "step") return { ...p, steps: [...p.steps, ev.step] };
-        // "Allow in this session" answers later requests for the same tool by itself.
-        if (allowed.current.has(ev.tool)) {
+        // "Allow in this session" answers later requests for the same tool by itself (never questions).
+        if (allowed.current.has(ev.tool) && !ev.questions) {
           void api.chatPermission(ev.id, true).catch(() => {});
           return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail, answer: "session" }] };
         }
-        return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail }] };
+        return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail, questions: ev.questions }] };
         });
       });
       setChat(saved);
@@ -359,31 +374,43 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
   }, [id, send]);
   // Also when the tab is shown: a chat opened in the background could not scroll while hidden.
   useEffect(() => { if (visible) end.current?.scrollIntoView?.({ block: "end" }); }, [visible, chat?.messages.length, pending?.text, pending?.steps.length, pending?.asks.length]);
+  // Shown or opened from a notification: scroll again once images and charts have laid out.
+  useEffect(() => {
+    if (!visible) return;
+    const t = window.setTimeout(() => end.current?.scrollIntoView?.({ block: "end" }), 400);
+    return () => window.clearTimeout(t);
+  }, [visible, jump, chat]);
 
-  const answer = (ask: Ask, choice: NonNullable<Ask["answer"]>) => {
+  const answer = (ask: Ask, choice: NonNullable<Ask["answer"]>, answers?: Record<string, string>) => {
     if (choice === "session") allowed.current.add(ask.tool);
-    setPending((p) => p && { ...p, asks: p.asks.map((a) => a.id === ask.id ? { ...a, answer: choice } : a) });
-    void api.chatPermission(ask.id, choice !== "deny").catch(() => {});
+    setPending((p) => p && { ...p, asks: p.asks.map((a) => a.id === ask.id ? { ...a, answer: choice, answers } : a) });
+    void api.chatPermission(ask.id, choice !== "deny", answers).catch(() => {});
   };
 
+  // Stable, so streaming re-renders do not mint new preview URLs (the server keeps at most 64).
+  const previewFile = useCallback((path: string) => api.chatFilePreview(id, path), [id]);
   if (!visible) return null;
   if (!chat) return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
   const messages = chat.messages;
   return (
     <section aria-label={`Chat: ${chat.title}`} className="flex h-full min-h-0 flex-col">
       <div role="log" aria-label="Messages" className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <FilePreview.Provider value={previewFile}>
         <div className="flex flex-col gap-6 px-4 py-6">
           {messages.length === 0 && !pending && <p className="py-16 text-center text-muted-foreground">Ask anything. Press Enter to send, Shift+Enter for a new line.</p>}
           {messages.map((m, i) => <Bubble key={i} message={m} />)}
           {pending && <Bubble message={pending} streaming asks={pending.asks} onAnswer={answer} />}
           <div ref={end} />
         </div>
+        </FilePreview.Provider>
       </div>
       {error && <p role="alert" className="shrink-0 py-1 text-center text-sm text-destructive">{error}</p>}
       <div className="w-full shrink-0 px-4 pt-2">
         <Composer visible={visible} busy={!!pending} onStop={() => void api.chatStop(id)} placeholder="Reply…"
           onSend={(text, files) => send(chat, text, files)}
-          footer={<span className="truncate text-xs text-muted-foreground" title={chat.folder}>{label(chat)}{chat.model ? ` · ${chat.model}` : ""} · <FolderOpen aria-hidden className="inline size-3" /> {baseName(chat.folder)}</span>} />
+          model={<ModelSelect provider={chat.provider} accountId={chat.accountId} value={chat.model} defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model"
+            onChange={(m) => void api.chatSetModel(id, m).then(setChat, (e) => setError(errorMessage(e)))} />}
+          footer={<><ProjectMemory chatId={id} provider={chat.provider} /><span className="truncate text-xs text-muted-foreground" title={chat.folder}>{label(chat)} · <FolderOpen aria-hidden className="inline size-3" /> {baseName(chat.folder)}</span></>} />
       </div>
     </section>
   );
@@ -393,7 +420,7 @@ function Bubble({ message, streaming = false, asks = [], onAnswer }: {
   message: ChatMsg;
   streaming?: boolean;
   asks?: Ask[];
-  onAnswer?: (ask: Ask, choice: NonNullable<Ask["answer"]>) => void;
+  onAnswer?: (ask: Ask, choice: NonNullable<Ask["answer"]>, answers?: Record<string, string>) => void;
 }) {
   if (message.role === "user") {
     return (
@@ -410,7 +437,7 @@ function Bubble({ message, streaming = false, asks = [], onAnswer }: {
   return (
     <article aria-label="Assistant" className="flex flex-col gap-2 text-[15px] leading-relaxed">
       {message.steps.length > 0 && <Steps steps={message.steps} streaming={streaming} />}
-      {asks.map((ask) => (
+      {asks.map((ask) => ask.questions ? <Questions key={ask.id} ask={ask} onAnswer={onAnswer} /> : (
         <div key={ask.id} role="alertdialog" aria-label={`Allow: ${ask.step.label}?`} className="rounded-xl border bg-card p-3 text-sm">
           <p className="font-medium">The AI wants to: {ask.step.label}</p>
           <details className="mt-1 text-xs text-muted-foreground"><summary className="cursor-pointer">Details</summary>
@@ -428,6 +455,93 @@ function Bubble({ message, streaming = false, asks = [], onAnswer }: {
       {streaming && asks.every((a) => a.answer !== undefined) && <Working />}
       {message.error && <p role="alert" className="text-sm text-destructive">{message.error}</p>}
     </article>
+  );
+}
+
+/** The folder's CLAUDE.md / AGENTS.md: instructions and knowledge every chat in that folder reads. */
+function ProjectMemory({ chatId, provider }: { chatId: string; provider: ProviderKind }) {
+  const [open, setOpen] = useState(false);
+  const [memory, setMemory] = useState<{ file: string; content: string } | null>(null);
+  const [draft, setDraft] = useState("");
+  const [status, setStatus] = useState("");
+  const file = provider === "claudeCode" ? "CLAUDE.md" : "AGENTS.md";
+  const show = () => {
+    setOpen(true);
+    setStatus("");
+    void api.chatMemoryGet(chatId).then((m) => { setMemory(m); setDraft(m.content); }, (e) => setStatus(errorMessage(e)));
+  };
+  const save = () => void api.chatMemorySet(chatId, draft).then((m) => { setMemory(m); setStatus("Saved. New replies in this folder use it."); }, (e) => setStatus(errorMessage(e)));
+  return (
+    <>
+      <Button type="button" variant="ghost" size="icon" className="rounded-full" aria-label="Project memory" title={`Project memory (${file}): shared by every chat in this folder`} onClick={show}>
+        <BookOpen aria-hidden />
+      </Button>
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <DialogContent title="Project memory" description={<>Every chat in this folder reads <code>{memory?.file ?? file}</code>. Write what the AI should always know: the goal, terms, rules or decisions.</>}>
+          <textarea aria-label="Project memory" value={draft} onChange={(e) => setDraft(e.target.value)} disabled={!memory} rows={14}
+            placeholder={"e.g. This project is the PA & UA dashboard for site ANTAM KOLAKA.\nUse Indonesian. Data comes from the master_data database."}
+            className="w-full resize-y rounded-lg border bg-background p-2 font-mono text-xs outline-none focus:border-ring" />
+          {status && <p role="status" className="text-xs text-muted-foreground">{status}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>Close</Button>
+            <Button type="button" size="sm" disabled={!memory || draft === memory.content} onClick={save}>Save</Button>
+          </div>
+        </DialogContent>
+      </Dialog.Root>
+    </>
+  );
+}
+
+/** Claude's AskUserQuestion, like the CLI: pick options (or write your own) for each question, then Submit. */
+function Questions({ ask, onAnswer }: { ask: Ask; onAnswer?: (ask: Ask, choice: "allow" | "deny", answers?: Record<string, string>) => void }) {
+  const questions = (ask.questions ?? []).slice(0, 20);
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [other, setOther] = useState<Record<string, string>>({});
+  const value = (q: AgentQuestion) => [...(picked[q.question] ?? []), ...(other[q.question]?.trim() ? [other[q.question].trim()] : [])].join(", ");
+  const done = ask.answer !== undefined;
+  const ready = questions.every((q) => value(q));
+  const toggle = (q: AgentQuestion, label: string) => {
+    if (!q.multiSelect) setOther((o) => ({ ...o, [q.question]: "" }));
+    setPicked((p) => {
+      const now = p[q.question] ?? [];
+      return { ...p, [q.question]: !q.multiSelect ? [label] : now.includes(label) ? now.filter((l) => l !== label) : [...now, label] };
+    });
+  };
+  return (
+    <form role="alertdialog" aria-label="The AI has questions" className="grid gap-4 rounded-xl border bg-card p-4 text-sm"
+      onSubmit={(e) => { e.preventDefault(); if (ready && !done) onAnswer?.(ask, "allow", Object.fromEntries(questions.map((q) => [q.question, value(q)]))); }}>
+      {questions.map((q, n) => (
+        <fieldset key={n} disabled={done} className="grid gap-2">
+          <legend className="mb-1 font-medium">
+            {q.header && <span className="mr-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{q.header}</span>}
+            {q.question}
+          </legend>
+          <div className="grid gap-1.5">
+            {(q.options ?? []).map((o) => {
+              const on = (picked[q.question] ?? []).includes(o.label);
+              return (
+                <button key={o.label} type="button" aria-pressed={on} onClick={() => toggle(q, o.label)}
+                  className={`cursor-pointer rounded-lg border px-3 py-2 text-left hover:border-ring ${on ? "border-brand bg-brand/10" : ""}`}>
+                  <span className="font-medium">{o.label}</span>
+                  {o.description && <span className="block text-xs text-muted-foreground">{o.description}</span>}
+                </button>
+              );
+            })}
+            <input aria-label={`Other answer: ${q.question}`} placeholder="Other…" value={other[q.question] ?? ""} maxLength={2000}
+              onChange={(e) => { const v = e.target.value; setOther((o) => ({ ...o, [q.question]: v })); if (!q.multiSelect && v) setPicked((p) => ({ ...p, [q.question]: [] })); }}
+              className="h-9 rounded-lg border bg-background px-3 outline-none focus:border-ring" />
+          </div>
+        </fieldset>
+      ))}
+      {done ? (
+        <p className="text-xs text-muted-foreground">{ask.answer === "deny" ? "Skipped" : "Answered"}</p>
+      ) : (
+        <div className="flex gap-2">
+          <Button type="submit" size="sm" disabled={!ready}>Submit</Button>
+          <Button type="button" size="sm" variant="ghost" onClick={() => onAnswer?.(ask, "deny")}>Skip</Button>
+        </div>
+      )}
+    </form>
   );
 }
 

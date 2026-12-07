@@ -85,7 +85,9 @@ export type CliChatEvent =
   | { kind: "text"; text: string }
   | { kind: "step"; step: ChatStep }
   /** The AI asks to do something; answer with `chatPermission`. */
-  | { kind: "permission"; id: string; tool: string; step: ChatStep; detail: string };
+  | { kind: "permission"; id: string; tool: string; step: ChatStep; detail: string; questions?: AgentQuestion[] };
+/** One question of Claude's AskUserQuestion tool. */
+export interface AgentQuestion { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] }
 export interface DbhubTarget {
   provider: ProviderKind;
   /** null = the provider's default login. */
@@ -423,8 +425,15 @@ export const api = {
     return invoke<CliChat>("chat_send", { id, text, attachments, onEvent: ch });
   },
   chatPickFiles: () => invoke<string[]>("chat_pick_files"),
-  chatPermission: (id: string, allow: boolean) => invoke<void>("chat_permission", { id, allow }),
+  /** `answers` (question → answer) replies to AskUserQuestion. */
+  chatPermission: (id: string, allow: boolean, answers?: Record<string, string>) => invoke<void>("chat_permission", { id, allow, answers: answers ?? null }),
   chatStop: (id: string) => invoke<void>("chat_stop", { id }),
+  /** Preview URL of a page, image or PDF in a chat's folder (relative, or absolute inside it). */
+  chatFilePreview: (id: string, path: string) => invoke<string>("chat_file_preview", { id, path }),
+  /** The chat folder's CLAUDE.md / AGENTS.md: instructions every chat in that folder reads. */
+  chatMemoryGet: (id: string) => invoke<{ file: string; content: string }>("chat_memory_get", { id }),
+  chatMemorySet: (id: string, content: string) => invoke<{ file: string; content: string }>("chat_memory_set", { id, content }),
+  chatSetModel: (id: string, model: string) => invoke<CliChat>("chat_set_model", { id, model }),
   chatDelete: (id: string) => invoke<void>("chat_delete", { id }),
   // `sessionId`: inspect that pane's current folder instead of the workspace folder.
   /** Opens a workspace file (office, audio, video, HTML) in its default app, or reveals it in the file manager. */

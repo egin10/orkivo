@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { FileText, X } from "lucide-react";
+import { Dialog } from "@/components/ui/dialog";
+
+/** Turns a file a reply mentions (relative to the chat folder, or absolute inside it) into a
+ * sandboxed preview URL. Without it, file names and images stay plain text. */
+export const FilePreview = createContext<((path: string) => Promise<string>) | null>(null);
+const PREVIEWABLE = /\.(html?|png|jpe?g|gif|webp|avif|svg|bmp|ico|pdf)$/i;
+const IMAGE = /\.(png|jpe?g|gif|webp|avif|svg|bmp|ico)$/i;
 
 /** Small Markdown subset for chat replies: headings, lists, quotes, code blocks, tables, rules, bold, italic,
  * inline code and http(s) links. Text is never parsed as HTML. */
@@ -125,8 +133,64 @@ function Chart({ spec }: { spec: ChartSpec }) {
   if (failed) return <CodeBlock lang="chart" code={JSON.stringify(spec, null, 2)} />;
   return (
     <figure className="my-3 h-72 rounded-lg border bg-card p-3">
-      <canvas ref={canvas} role="img" aria-label={`${spec.type} chart`} />
+      {/* Chart.js sizes the canvas from a relative parent with a set height. */}
+      <div className="relative h-full w-full"><canvas ref={canvas} role="img" aria-label={`${spec.type} chart`} /></div>
     </figure>
+  );
+}
+
+/** A file from the chat folder: images show inline, other files as a chip; both open a preview. */
+function FileRef({ path, label, chip }: { path: string; label: string; chip?: boolean }) {
+  const resolve = useContext(FilePreview);
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const [open, setOpen] = useState(false);
+  const image = IMAGE.test(path) && !chip;
+  useEffect(() => {
+    if (!resolve || !(image || open)) return;
+    let active = true;
+    resolve(path).then((u) => { if (active) setUrl(u); }, (e) => { if (active) setError(String(e?.message ?? e)); });
+    return () => { active = false; };
+  }, [resolve, path, image, open]);
+  if (!resolve) return <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{label}</code>;
+  const viewer = (
+    <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />
+        <Dialog.Popup className="fixed inset-6 z-50 flex flex-col gap-2 rounded-xl border bg-popover p-3 text-popover-foreground outline-none">
+          <div className="flex items-center gap-2">
+            <Dialog.Title className="min-w-0 flex-1 truncate font-mono text-sm">{path}</Dialog.Title>
+            <Dialog.Close aria-label="Close preview" className="cursor-pointer rounded p-1 hover:bg-muted"><X className="size-4" /></Dialog.Close>
+          </div>
+          {error ? <p role="alert" className="text-sm text-destructive">{error}</p>
+            : !url ? <p role="status" className="text-sm text-muted-foreground">Loading preview…</p>
+            : IMAGE.test(path) ? <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto"><img alt={label} src={url} className="max-h-full max-w-full object-contain" /></div>
+            // allow-scripts without allow-same-origin: the page runs in an opaque origin, away from Orkivo.
+            : /\.pdf$/i.test(path) ? <iframe title={`Preview of ${path}`} src={url} className="min-h-0 w-full flex-1 border" />
+            : <iframe title={`Preview of ${path}`} sandbox="allow-scripts" referrerPolicy="no-referrer" src={url} className="min-h-0 w-full flex-1 border bg-white" />}
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+  if (image) {
+    return (
+      <>
+        {error ? <span className="text-xs text-destructive">{label}: {error}</span>
+          : url ? <button type="button" className="my-2 block cursor-zoom-in" title={`Open ${label}`} onClick={() => setOpen(true)}>
+              <img alt={label} src={url} className="max-h-80 max-w-full rounded-lg border" /></button>
+          : <span className="text-xs text-muted-foreground">Loading {label}…</span>}
+        {viewer}
+      </>
+    );
+  }
+  return (
+    <>
+      <button type="button" title={`Preview ${path}`} onClick={() => setOpen(true)}
+        className="inline-flex cursor-pointer items-center gap-1 rounded border bg-muted px-1.5 py-0.5 align-baseline font-mono text-[0.85em] hover:border-ring">
+        <FileText aria-hidden className="size-3" />{label}
+      </button>
+      {viewer}
+    </>
   );
 }
 
@@ -144,7 +208,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|\[[^\]]+\]\((https?:\/\/[^)\s]+)\))/g;
+const INLINE = /(!\[[^\]]*\]\([^)\s]+\)|`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*\s][^*]*\*|\[[^\]]+\]\(([^)\s]+)\))/g;
 
 function inline(text: string): ReactNode[] {
   const out: ReactNode[] = [];
@@ -153,12 +217,19 @@ function inline(text: string): ReactNode[] {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
     const key = out.length;
-    if (t.startsWith("`")) out.push(<code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{t.slice(1, -1)}</code>);
+    if (t.startsWith("![")) {
+      const src = t.slice(t.indexOf("](") + 2, -1);
+      out.push(/^https?:/.test(src) ? <a key={key} href={src} target="_blank" rel="noreferrer" className="underline underline-offset-2">{t.slice(2, t.indexOf("]("))}</a>
+        : <FileRef key={key} path={src} label={t.slice(2, t.indexOf("](")) || src} />);
+    } else if (t.startsWith("`") && PREVIEWABLE.test(t.slice(1, -1)) && !/\s/.test(t.slice(1, -1))) out.push(<FileRef key={key} path={t.slice(1, -1)} label={t.slice(1, -1)} chip />);
+    else if (t.startsWith("`")) out.push(<code key={key} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{t.slice(1, -1)}</code>);
     else if (t.startsWith("**") || t.startsWith("__")) out.push(<strong key={key}>{t.slice(2, -2)}</strong>);
     else if (t.startsWith("*")) out.push(<em key={key}>{t.slice(1, -1)}</em>);
     else {
       const label = t.slice(1, t.indexOf("]("));
-      out.push(<a key={key} href={m[2]} target="_blank" rel="noreferrer" className="underline underline-offset-2">{label}</a>);
+      if (/^https?:\/\//.test(m[2])) out.push(<a key={key} href={m[2]} target="_blank" rel="noreferrer" className="underline underline-offset-2">{label}</a>);
+      else if (PREVIEWABLE.test(m[2])) out.push(<FileRef key={key} path={m[2]} label={label} chip />);
+      else out.push(label);
     }
     last = m.index + t.length;
   }

@@ -4,8 +4,8 @@ import { api, errorMessage, type ModelInfo, type ProviderKind } from "@/ipc";
 // One request per provider login per page load; the list rarely changes while the app is open.
 const cache = new Map<string, Promise<ModelInfo[]>>();
 function loadModels(provider: ProviderKind, accountId: string | null) {
-  // Claude's list is its fixed aliases, the same for every account.
-  const key = provider === "claudeCode" ? provider : `${provider}:${accountId ?? ""}`;
+  // Each login reports its own list (its plan may offer different models).
+  const key = `${provider}:${accountId ?? ""}`;
   let request = cache.get(key);
   if (!request) {
     request = api.listModels(provider, accountId);
@@ -61,8 +61,8 @@ export function ModelSelect({ provider, accountId, value, onChange, defaultLabel
       <option value="">{current.models ? defaultLabel : "Loading models…"}</option>
       {value && !models.some((model) => model.id === value) && <option value={value}>{value}</option>}
       {models.map((model) => (
-        <option key={model.id} value={model.id}>
-          {model.displayName === model.id ? model.id : `${model.displayName} (${model.id})`}{model.isDefault ? " · default" : ""}
+        <option key={model.id} value={model.id} title={model.id}>
+          {model.displayName}{model.isDefault ? " · default" : ""}
         </option>
       ))}
     </select>

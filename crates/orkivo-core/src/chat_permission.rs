@@ -25,18 +25,29 @@ pub fn mcp_config(exe: &str, addr: &str, token: &str) -> String {
     .to_string()
 }
 
+/// The user's answer: `None` denies; `Some(answers)` allows, where `answers` (an object of
+/// question → answer, or null) is added to the input of `AskUserQuestion`.
+pub type Reply = Option<Value>;
+
 /// What the tool returns to Claude Code: one text block holding the decision.
-pub fn decision(allow: bool, input: &Value) -> String {
-    if allow {
-        json!({"behavior": "allow", "updatedInput": input}).to_string()
-    } else {
-        json!({"behavior": "deny", "message": "The user declined this action in Orkivo."})
-            .to_string()
+pub fn decision(reply: &Reply, input: &Value) -> String {
+    match reply {
+        Some(answers) => {
+            let mut updated = input.clone();
+            if answers.is_object()
+                && let Some(map) = updated.as_object_mut()
+            {
+                map.insert("answers".into(), answers.clone());
+            }
+            json!({"behavior": "allow", "updatedInput": updated}).to_string()
+        }
+        None => json!({"behavior": "deny", "message": "The user declined this action in Orkivo."})
+            .to_string(),
     }
 }
 
 /// One JSON-RPC message from Claude Code; returns the response line, if any.
-fn handle(msg: &Value, ask: &mut impl FnMut(&str, &Value) -> bool) -> Option<Value> {
+fn handle(msg: &Value, ask: &mut impl FnMut(&str, &Value) -> Reply) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let method = msg
         .get("method")
@@ -68,8 +79,8 @@ fn handle(msg: &Value, ask: &mut impl FnMut(&str, &Value) -> bool) -> Option<Val
                 .and_then(Value::as_str)
                 .unwrap_or("tool");
             let input = args.get("input").cloned().unwrap_or(json!({}));
-            let allow = ask(tool, &input);
-            json!({"content": [{"type": "text", "text": decision(allow, &input)}]})
+            let reply = ask(tool, &input);
+            json!({"content": [{"type": "text", "text": decision(&reply, &input)}]})
         }
         _ => {
             return Some(json!({"jsonrpc": "2.0", "id": id,
@@ -83,7 +94,7 @@ fn handle(msg: &Value, ask: &mut impl FnMut(&str, &Value) -> bool) -> Option<Val
 pub fn run_mcp_server() {
     let addr = std::env::var(ADDR_ENV).unwrap_or_default();
     let token = std::env::var(TOKEN_ENV).unwrap_or_default();
-    let mut ask = |tool: &str, input: &Value| ask_app(&addr, &token, tool, input).unwrap_or(false);
+    let mut ask = |tool: &str, input: &Value| ask_app(&addr, &token, tool, input).unwrap_or(None);
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut reader = BufReader::new(stdin.lock());
@@ -106,7 +117,7 @@ pub fn run_mcp_server() {
 }
 
 /// Sends one request to the app and waits for the user's answer.
-fn ask_app(addr: &str, token: &str, tool: &str, input: &Value) -> std::io::Result<bool> {
+fn ask_app(addr: &str, token: &str, tool: &str, input: &Value) -> std::io::Result<Reply> {
     let mut stream = std::net::TcpStream::connect(addr)?;
     writeln!(
         stream,
@@ -114,8 +125,25 @@ fn ask_app(addr: &str, token: &str, tool: &str, input: &Value) -> std::io::Resul
         json!({"token": token, "tool": tool, "input": input})
     )?;
     let mut answer = String::new();
-    BufReader::new(stream).take(64).read_line(&mut answer)?;
-    Ok(answer.trim() == "allow")
+    BufReader::new(stream)
+        .take(ANSWER_MAX)
+        .read_line(&mut answer)?;
+    Ok(parse_answer(&answer))
+}
+
+/// Largest app answer: `allow` plus the answers JSON.
+pub const ANSWER_MAX: u64 = 256 * 1024;
+
+/// `deny`, `allow` or `allow <answers JSON>` (one line, from the app).
+pub fn parse_answer(line: &str) -> Reply {
+    let line = line.trim();
+    if line == "allow" {
+        return Some(Value::Null);
+    }
+    let answers = line.strip_prefix("allow ")?;
+    serde_json::from_str::<Value>(answers)
+        .ok()
+        .filter(Value::is_object)
 }
 
 #[cfg(test)]
@@ -127,7 +155,11 @@ mod tests {
         let asked = std::cell::RefCell::new(vec![]);
         let mut ask = |tool: &str, _: &Value| {
             asked.borrow_mut().push(tool.to_owned());
-            tool == "Write"
+            match tool {
+                "Write" => Some(Value::Null),
+                "AskUserQuestion" => Some(json!({"Which DB?": "Postgres"})),
+                _ => None,
+            }
         };
         let init = handle(
             &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}),
@@ -164,7 +196,18 @@ mod tests {
                 .unwrap()
                 .contains("deny")
         );
-        assert_eq!(*asked.borrow(), ["Write", "WebFetch"]);
+        let asked_q = handle(&call("AskUserQuestion"), &mut ask).unwrap();
+        let text: Value =
+            serde_json::from_str(asked_q["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(text["updatedInput"]["answers"]["Which DB?"], "Postgres");
+        assert_eq!(text["updatedInput"]["file_path"], "/x/a.md");
+        assert!(text["updatedInput"].get("answers").is_some());
+        assert_eq!(*asked.borrow(), ["Write", "WebFetch", "AskUserQuestion"]);
+        assert_eq!(parse_answer("deny\n"), None);
+        assert_eq!(parse_answer("allow\n"), Some(Value::Null));
+        assert_eq!(parse_answer("allow [1]"), None);
+        assert_eq!(parse_answer("allowx"), None);
         assert_eq!(
             handle(&json!({"jsonrpc":"2.0","id":4,"method":"nope"}), &mut ask).unwrap()["error"]["code"],
             -32601

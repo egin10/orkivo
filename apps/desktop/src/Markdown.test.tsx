@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
-import { Markdown, chartSpec } from "./Markdown";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { FilePreview, Markdown, chartSpec } from "./Markdown";
 
 afterEach(cleanup);
 
@@ -36,4 +36,25 @@ test("text glued to a closing fence is kept after the code block", () => {
   render(<Markdown text={"```sql\nSELECT 1\n```Plan: index scan."} />);
   expect(screen.getByText("SELECT 1")).toBeTruthy();
   expect(screen.getByText("Plan: index scan.")).toBeTruthy();
+});
+
+test("chat files: images show inline and file names open a sandboxed preview", async () => {
+  const asked: string[] = [];
+  const resolve = (path: string) => { asked.push(path); return Promise.resolve(`orkivo-preview://localhost/t/${path}`); };
+  render(
+    <FilePreview.Provider value={resolve}>
+      <Markdown text={"![Chart](/data/c1/preview.png)\n\nOpen `report.html` or `notes.txt`."} />
+    </FilePreview.Provider>,
+  );
+  expect((await screen.findByRole("img", { name: "Chart" })).getAttribute("src")).toBe("orkivo-preview://localhost/t//data/c1/preview.png");
+  expect(screen.getByText("notes.txt").tagName).toBe("CODE");
+  fireEvent.click(screen.getByRole("button", { name: "report.html" }));
+  const frame = await screen.findByTitle("Preview of report.html");
+  expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+  expect(asked).toEqual(["/data/c1/preview.png", "report.html"]);
+});
+
+test("without a chat folder, file names stay text", () => {
+  render(<Markdown text={"See `report.html`"} />);
+  expect(screen.getByText("report.html").tagName).toBe("CODE");
 });

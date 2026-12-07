@@ -17,7 +17,7 @@ pub struct DailyTokens {
     pub tokens: u64,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageLimit {
     pub used_percent: f64,
@@ -69,6 +69,37 @@ fn snapshot_query<'a>(
     .bind(payload)
     .bind(account_id)
     .bind(provider)
+}
+
+/// Merges limits a Claude chat reported (`rate_limit_event`, one window each) into the named
+/// account's snapshot, keeping the windows it did not report. Unknown accounts are ignored.
+pub async fn record_claude_limits(
+    store: &Store,
+    account_id: &str,
+    limits: Vec<UsageLimit>,
+) -> Result<()> {
+    if limits.is_empty() {
+        return Ok(());
+    }
+    let old: Option<String> =
+        sqlx::query_scalar("SELECT payload FROM account_usage_snapshots WHERE account_id = ?")
+            .bind(account_id)
+            .fetch_optional(&store.pool)
+            .await?;
+    let mut data: CodexUsage = old
+        .and_then(|p| serde_json::from_str(&p).ok())
+        .unwrap_or_default();
+    for limit in limits {
+        data.limits
+            .retain(|l| l.window_duration_mins != limit.window_duration_mins);
+        data.limits.push(limit);
+    }
+    data.limits.sort_by_key(|l| l.window_duration_mins);
+    let payload = serde_json::to_string(&data).map_err(|e| Error::Storage(e.to_string()))?;
+    snapshot_query(account_id, "claudeCode", payload)
+        .execute(&store.pool)
+        .await?;
+    Ok(())
 }
 
 pub async fn refresh_codex(store: &Store, account_id: &str) -> Result<()> {
@@ -412,21 +443,84 @@ pub struct ModelInfo {
     pub is_default: bool,
 }
 
-/// Claude Code's documented model aliases; each follows the latest model of its family.
-pub fn claude_models() -> Vec<ModelInfo> {
-    [
-        ("opus", "Opus"),
-        ("sonnet", "Sonnet"),
-        ("haiku", "Haiku"),
-        ("fable", "Fable"),
-    ]
-    .into_iter()
-    .map(|(id, name)| ModelInfo {
-        id: id.into(),
-        display_name: name.into(),
-        is_default: false,
-    })
-    .collect()
+/// Models this Claude login offers, from Claude Code's own `initialize` control request (the
+/// one the Agent SDK's `supportedModels()` uses). No prompt is sent, so no model is called.
+/// `home`: the account's config folder, `None` for the provider's own login.
+pub async fn claude_models(store: &Store, home: Option<&str>) -> Result<Vec<ModelInfo>> {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut cmd =
+        crate::inventory::cli_command(store, crate::provider::ProviderKind::ClaudeCode, home)
+            .await?;
+    cmd.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ])
+    .stdin(std::process::Stdio::piped())
+    .stdout(std::process::Stdio::piped())
+    .stderr(std::process::Stdio::null());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Io(format!("cannot run claude: {e}")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    stdin
+        .write_all(b"{\"type\":\"control_request\",\"request_id\":\"orkivo-models\",\"request\":{\"subtype\":\"initialize\"}}\n")
+        .await?;
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().expect("piped stdout")).lines();
+    let read = async {
+        // Bounded: hook and system lines come first; the answer is one line.
+        for _ in 0..200 {
+            let Some(line) = lines.next_line().await? else {
+                break;
+            };
+            if line.len() > 1024 * 1024 {
+                continue;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line)
+                && v["type"] == "control_response"
+                && v.pointer("/response/request_id").and_then(|r| r.as_str())
+                    == Some("orkivo-models")
+            {
+                return Ok(parse_claude_models(&v));
+            }
+        }
+        Err(Error::Io("Claude Code did not return a model list.".into()))
+    };
+    let out = tokio::time::timeout(std::time::Duration::from_secs(30), read).await;
+    drop(stdin);
+    let _ = child.kill().await;
+    out.map_err(|_| Error::Io("Claude Code model list timed out.".into()))?
+}
+
+/// `default` is Claude Code's own choice, marked on the model it resolves to.
+fn parse_claude_models(v: &serde_json::Value) -> Vec<ModelInfo> {
+    let list = v
+        .pointer("/response/response/models")
+        .and_then(|m| m.as_array());
+    let Some(list) = list else { return vec![] };
+    let default = list
+        .iter()
+        .find(|m| m["value"] == "default")
+        .and_then(|m| m["resolvedModel"].as_str());
+    let mut marked = false;
+    list.iter()
+        .filter(|m| m["value"] != "default")
+        .filter_map(|m| {
+            let id = m["value"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 64)?;
+            let is_default = !marked && default.is_some() && m["resolvedModel"].as_str() == default;
+            marked |= is_default;
+            Some(ModelInfo {
+                id: id.into(),
+                display_name: m["displayName"].as_str().unwrap_or(id).into(),
+                is_default,
+            })
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -489,6 +583,62 @@ mod tests {
         assert!(!payload.contains("private.jsonl"));
         store.remove_account(&account.id).await.unwrap();
         assert!(snapshots(&store).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn claude_models_come_from_the_initialize_answer() {
+        let v: serde_json::Value = serde_json::from_str(r#"{"type":"control_response","response":{"request_id":"orkivo-models","response":{"models":[
+            {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},
+            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},
+            {"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},
+            {"value":"","displayName":"bad"}]}}}"#).unwrap();
+        let models = parse_claude_models(&v);
+        let ids: Vec<_> = models
+            .iter()
+            .map(|m| (m.id.as_str(), m.display_name.as_str(), m.is_default))
+            .collect();
+        assert_eq!(
+            ids,
+            [("opus", "Opus 5.5", true), ("sonnet", "Sonnet 5.5", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn chat_limits_merge_into_the_snapshot_by_window() {
+        use crate::provider::ProviderKind;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("u.db")).await.unwrap();
+        let account = store
+            .add_account(
+                ProviderKind::ClaudeCode,
+                "work",
+                dir.path().to_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        let limit = |pct: f64, mins: u64| UsageLimit {
+            used_percent: pct,
+            window_duration_mins: Some(mins),
+            resets_at: None,
+        };
+        record_claude_limits(&store, &account.id, vec![limit(10.0, 10080)])
+            .await
+            .unwrap();
+        record_claude_limits(&store, &account.id, vec![limit(42.0, 300)])
+            .await
+            .unwrap();
+        record_claude_limits(&store, &account.id, vec![limit(50.0, 300)])
+            .await
+            .unwrap();
+        record_claude_limits(&store, "no-such-account", vec![limit(1.0, 300)])
+            .await
+            .unwrap();
+        let cached = snapshots(&store).await.unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(
+            cached[0].data.limits,
+            vec![limit(50.0, 300), limit(10.0, 10080)]
+        );
     }
 
     #[cfg(target_os = "linux")]

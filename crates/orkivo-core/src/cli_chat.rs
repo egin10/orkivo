@@ -23,8 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 pub use tokio_util::sync::CancellationToken;
 
 static HELPER: OnceLock<String> = OnceLock::new();
-static PENDING: std::sync::LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
-    std::sync::LazyLock::new(Default::default);
+static PENDING: std::sync::LazyLock<
+    Mutex<HashMap<String, oneshot::Sender<chat_permission::Reply>>>,
+> = std::sync::LazyLock::new(Default::default);
 
 pub const MAX_PROMPT: usize = 100 * 1024;
 const MAX_LINE: usize = 4 * 1024 * 1024;
@@ -143,6 +144,9 @@ pub enum ChatEvent {
         tool: String,
         step: Step,
         detail: String,
+        /// `AskUserQuestion`'s questions, answered with `answer_permission`'s `answers`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        questions: Option<Value>,
     },
 }
 
@@ -157,6 +161,8 @@ enum Parsed {
     /// Final reply text when no text was streamed.
     Final(String),
     Failed(String),
+    /// A plan limit Claude reported (`rate_limit_event`), for the Overview usage.
+    Limit(crate::usage::UsageLimit),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -241,6 +247,69 @@ pub fn delete(dir: &Path, id: &str) -> Result<()> {
 }
 
 /// New chat. `folder` None makes a private empty folder under `files_dir`.
+/// The folder's instructions file every chat there reads: `CLAUDE.md` or `AGENTS.md` (Codex).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMemory {
+    pub file: String,
+    pub content: String,
+}
+
+const MAX_MEMORY: u64 = 256 * 1024;
+
+fn memory_path(chat: &Chat) -> Result<PathBuf> {
+    let name = match chat.provider {
+        ProviderKind::ClaudeCode => "CLAUDE.md",
+        ProviderKind::Codex => "AGENTS.md",
+    };
+    let path = validate_dir(&chat.folder)?.join(name);
+    // A link could point the write outside the folder.
+    if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(Error::InvalidInput(format!(
+            "{name} is not a regular file."
+        )));
+    }
+    Ok(path)
+}
+
+pub fn get_memory(dir: &Path, id: &str) -> Result<ProjectMemory> {
+    let path = memory_path(&get(dir, id)?)?;
+    let content = match std::fs::metadata(&path) {
+        Ok(m) if m.len() > MAX_MEMORY => {
+            return Err(Error::InvalidInput(
+                "The file is larger than 256 KB.".into(),
+            ));
+        }
+        Ok(_) => std::fs::read_to_string(&path)?,
+        Err(_) => String::new(),
+    };
+    Ok(ProjectMemory {
+        file: path.to_string_lossy().into_owned(),
+        content,
+    })
+}
+
+/// Writes the instructions file (created if missing); other files are untouched.
+pub fn set_memory(dir: &Path, id: &str, content: &str) -> Result<ProjectMemory> {
+    if content.len() as u64 > MAX_MEMORY {
+        return Err(Error::InvalidInput("Keep it under 256 KB.".into()));
+    }
+    let path = memory_path(&get(dir, id)?)?;
+    std::fs::write(&path, content)?;
+    Ok(ProjectMemory {
+        file: path.to_string_lossy().into_owned(),
+        content: content.into(),
+    })
+}
+
+/// Changes the model later replies use ("" = the account's default).
+pub fn set_model(dir: &Path, id: &str, model: &str) -> Result<Chat> {
+    let mut chat = get(dir, id)?;
+    chat.model = check_model(model.trim())?.to_owned();
+    save(dir, &chat)?;
+    Ok(chat)
+}
+
 pub fn create(
     dir: &Path,
     files_dir: &Path,
@@ -420,6 +489,25 @@ fn parse_claude(v: &Value) -> Vec<Parsed> {
                 )
             })
             .collect(),
+        Some("rate_limit_event") => {
+            let info = |k: &str| v.pointer(&format!("/rate_limit_info/{k}"));
+            let minutes = match info("rateLimitType").and_then(Value::as_str) {
+                Some("five_hour") => 300,
+                Some("seven_day") => 10080,
+                _ => return vec![],
+            };
+            // `utilization` is a 0–1 fraction.
+            match info("utilization").and_then(Value::as_f64) {
+                Some(u) if (0.0..=1.0).contains(&u) => {
+                    vec![Parsed::Limit(crate::usage::UsageLimit {
+                        used_percent: u * 100.0,
+                        window_duration_mins: Some(minutes),
+                        resets_at: info("resetsAt").and_then(Value::as_u64),
+                    })]
+                }
+                _ => vec![],
+            }
+        }
         Some("result") => {
             let mut out: Vec<Parsed> = str_at("/session_id")
                 .map(|s| Parsed::Session(s.into()))
@@ -609,7 +697,8 @@ async fn run(
     emit: &mut impl FnMut(ChatEvent),
 ) -> Result<()> {
     // Claude asks the user through Orkivo's approval helper when it is available.
-    let (perm_tx, mut perm_rx) = mpsc::channel::<(String, Value, oneshot::Sender<bool>)>(8);
+    let (perm_tx, mut perm_rx) =
+        mpsc::channel::<(String, Value, oneshot::Sender<chat_permission::Reply>)>(8);
     let mut listener_task = None;
     let mut permission = None;
     if chat.provider == ProviderKind::ClaudeCode
@@ -666,6 +755,7 @@ async fn run(
         }
     });
     let (mut failed, mut final_text) = (None, None);
+    let mut limits = Vec::new();
     let mut waiting: Vec<String> = Vec::new();
     let read = async {
         loop {
@@ -690,6 +780,7 @@ async fn run(
                             }
                             Parsed::Final(t) => final_text = Some(t),
                             Parsed::Failed(why) => failed = Some(why),
+                            Parsed::Limit(l) => limits.push(l),
                             _ => {}
                         }
                     }
@@ -702,9 +793,12 @@ async fn run(
                         .chars()
                         .take(4000)
                         .collect();
+                    let questions = (tool == "AskUserQuestion")
+                        .then(|| input.get("questions").cloned())
+                        .flatten();
                     PENDING.lock().unwrap().insert(id.clone(), answer);
                     waiting.push(id.clone());
-                    emit(ChatEvent::Permission { id, tool, step, detail });
+                    emit(ChatEvent::Permission { id, tool, step, detail, questions });
                 }
             }
         }
@@ -734,6 +828,10 @@ async fn run(
         Error::Io("The reply took longer than 30 minutes and was stopped.".into())
     })??;
     let stderr = errors.await.unwrap_or_default();
+    // Default logins have no usage snapshot; a failed write must not fail the reply.
+    if let Some(account) = chat.account_id.as_deref() {
+        let _ = crate::usage::record_claude_limits(store, account, limits).await;
+    }
     if reply.text.trim().is_empty()
         && let Some(t) = final_text
     {
@@ -768,7 +866,7 @@ async fn run(
 async fn serve_permissions(
     listener: tokio::net::TcpListener,
     token: String,
-    requests: mpsc::Sender<(String, Value, oneshot::Sender<bool>)>,
+    requests: mpsc::Sender<(String, Value, oneshot::Sender<chat_permission::Reply>)>,
 ) {
     while let Ok((stream, _)) = listener.accept().await {
         let (token, requests) = (token.clone(), requests.clone());
@@ -786,7 +884,7 @@ async fn serve_permissions(
             let Ok(req) = serde_json::from_str::<Value>(&line) else {
                 return;
             };
-            let allow = if req.get("token").and_then(Value::as_str) == Some(token.as_str()) {
+            let reply = if req.get("token").and_then(Value::as_str) == Some(token.as_str()) {
                 let (tx, rx) = oneshot::channel();
                 let tool = req
                     .get("tool")
@@ -794,21 +892,44 @@ async fn serve_permissions(
                     .unwrap_or("tool")
                     .to_owned();
                 let input = req.get("input").cloned().unwrap_or(Value::Null);
-                requests.send((tool, input, tx)).await.is_ok() && rx.await.unwrap_or(false)
+                if requests.send((tool, input, tx)).await.is_ok() {
+                    rx.await.unwrap_or(None)
+                } else {
+                    None
+                }
             } else {
-                false
+                None
             };
-            let _ = write
-                .write_all(if allow { b"allow\n" } else { b"deny\n" })
-                .await;
+            let line = match reply {
+                None => "deny\n".to_owned(),
+                Some(Value::Null) => "allow\n".to_owned(),
+                Some(answers) => format!("allow {answers}\n"),
+            };
+            let _ = write.write_all(line.as_bytes()).await;
         });
     }
 }
 
-/// Answers an approval request shown in a chat.
-pub fn answer_permission(id: &str, allow: bool) -> Result<()> {
+/// Answers an approval request shown in a chat. `answers` (question → answer) is for
+/// `AskUserQuestion`; it is bounded so it fits the helper's answer line.
+pub fn answer_permission(
+    id: &str,
+    allow: bool,
+    answers: Option<HashMap<String, String>>,
+) -> Result<()> {
+    let reply = match (allow, answers) {
+        (false, _) => None,
+        (true, None) => Some(Value::Null),
+        (true, Some(a)) => {
+            let ok = a.len() <= 20 && a.iter().all(|(q, v)| q.len() <= 2000 && v.len() <= 8000);
+            if !ok {
+                return Err(Error::InvalidInput("The answers are too long.".into()));
+            }
+            Some(serde_json::to_value(a).map_err(|e| Error::Io(e.to_string()))?)
+        }
+    };
     let tx = PENDING.lock().unwrap().remove(id).ok_or(Error::NotFound)?;
-    let _ = tx.send(allow);
+    let _ = tx.send(reply);
     Ok(())
 }
 
@@ -898,6 +1019,8 @@ mod tests {
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel"}}}"#,
             r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/notes.txt"}},{"type":"tool_use","name":"mcp__dbhub__execute_sql","input":{}}]}}"#,
             r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#,
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"five_hour","utilization":0.42,"resetsAt":1700000000}}"#,
+            r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"overage","utilization":0.9}}"#,
             r#"{"type":"result","subtype":"success","is_error":false,"result":"hello","session_id":"s1"}"#,
             r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["too many turns"],"session_id":"s1"}"#,
             "not json",
@@ -919,6 +1042,11 @@ mod tests {
                 Parsed::Step(Step {
                     kind: "tool".into(),
                     label: "Used execute_sql (dbhub)".into()
+                }),
+                Parsed::Limit(crate::usage::UsageLimit {
+                    used_percent: 42.0,
+                    window_duration_mins: Some(300),
+                    resets_at: Some(1_700_000_000),
                 }),
                 Parsed::Session("s1".into()),
                 Parsed::Final("hello".into()),
@@ -957,6 +1085,47 @@ mod tests {
                 Parsed::Failed("usage limit".into()),
             ]
         );
+    }
+
+    #[test]
+    fn project_memory_is_the_folders_instructions_file() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder_s = folder.path().to_str().unwrap();
+        let c = create(
+            data.path(),
+            &data.path().join("files"),
+            ProviderKind::ClaudeCode,
+            None,
+            "",
+            Some(folder_s),
+        )
+        .unwrap();
+        assert_eq!(get_memory(data.path(), &c.id).unwrap().content, "");
+        set_memory(data.path(), &c.id, "Use metric units.").unwrap();
+        let canon = folder.path().canonicalize().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(canon.join("CLAUDE.md")).unwrap(),
+            "Use metric units."
+        );
+        let x = create(
+            data.path(),
+            &data.path().join("files"),
+            ProviderKind::Codex,
+            None,
+            "",
+            Some(folder_s),
+        )
+        .unwrap();
+        set_memory(data.path(), &x.id, "codex").unwrap();
+        assert!(canon.join("AGENTS.md").is_file());
+        assert!(set_memory(data.path(), &c.id, &"x".repeat(300 * 1024)).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(canon.join("CLAUDE.md")).unwrap();
+            std::os::unix::fs::symlink("/etc/hostname", canon.join("CLAUDE.md")).unwrap();
+            assert!(set_memory(data.path(), &c.id, "x").is_err());
+        }
     }
 
     #[test]

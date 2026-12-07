@@ -74,9 +74,11 @@ async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") 
 }
 
 let dbhubConnections: unknown[] = [];
+let documentsDir: string | null = null;
 let sshHosts: { id: string; name: string; destination: string; port: number | null }[] = [];
 
 beforeEach(() => {
+  documentsDir = null;
   sessionStorage.clear();
   localStorage.setItem("orkivo.mode", "developer");
   sshHosts = [];
@@ -288,10 +290,31 @@ beforeEach(() => {
         return { id: "c1", provider: (args as { provider: string }).provider, accountId: (args as { accountId: string | null }).accountId, model: "", folder: "/data/chats/files/c1", title: "New chat", session: null, updatedAt: 1, messages: [] };
       case "chat_get":
         return { id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: "New chat", session: null, updatedAt: 1, messages: [] };
+      case "plugin:path|resolve_directory":
+        return documentsDir;
+      case "chat_memory_get":
+        return { file: "/home/u/skills/tidy/CLAUDE.md", content: "" };
+      case "chat_memory_set":
+        return { file: "/home/u/skills/tidy/CLAUDE.md", content: (args as { content: string }).content };
+      case "chat_set_model":
+        return { id: "c1", provider: "claudeCode", accountId: null, model: (args as { model: string }).model, folder: "/data/chats/files/c1", title: "What is the budget?", session: "s1", updatedAt: 3, messages: [] };
       case "chat_pick_files":
         return ["/home/u/notes.txt"];
       case "chat_send": {
         const { text, onEvent } = args as { text: string; onEvent: { onmessage: (e: unknown) => void } };
+        if (text.startsWith("ask:")) {
+          onEvent.onmessage({ kind: "permission", id: "q1", tool: "AskUserQuestion", step: { kind: "tool", label: "Used AskUserQuestion" }, detail: "{}",
+            questions: [{ question: "Which database?", header: "DB", options: [{ label: "Postgres", description: "main" }, { label: "MySQL" }] },
+              { question: "Which tables?", multiSelect: true, options: [{ label: "users" }, { label: "orders" }] }] });
+          // The reply waits for the answer, as the real turn does.
+          return new Promise((resolve) => {
+            const timer = setInterval(() => {
+              if (!calls.some((c) => c.cmd === "chat_permission")) return;
+              clearInterval(timer);
+              resolve({ id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: "t", session: "s1", updatedAt: 3, messages: [] });
+            }, 10);
+          });
+        }
         onEvent.onmessage({ kind: "step", step: { kind: "read", label: "Read notes.txt" } });
         onEvent.onmessage({ kind: "text", text: "The **budget** is 120." });
         return { id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: text, session: "s1", updatedAt: 2,
@@ -926,7 +949,7 @@ test("workspace session modal passes a selected Codex profile and model to the t
   expect(within(modal).getByLabelText("Account")).toHaveValue("c1");
   const model = within(modal).getByRole("combobox", { name: "Model" });
   await waitFor(() => expect(model).toBeEnabled());
-  expect(within(model).getByRole("option", { name: "GPT Test (gpt-test) · default" })).toBeInTheDocument();
+  expect(within(model).getByRole("option", { name: "GPT Test · default" })).toBeInTheDocument();
   expect(calls).toContainEqual({ cmd: "list_models", args: { provider: "codex", accountId: "c1" } });
   await user.selectOptions(model, "gpt-test");
   await user.click(within(modal).getByRole("button", { name: "Start" }));
@@ -1294,11 +1317,19 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   render(<App />);
   await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Chats" }));
   expect(await screen.findByRole("heading", { name: "What can I help you with?" })).toBeVisible();
-  expect(screen.getByRole("combobox", { name: "Account" })).toHaveDisplayValue("Claude Code · default login");
+  expect(screen.getByRole("combobox", { name: "Account" })).toHaveDisplayValue("Claude - default");
   await user.click(screen.getByRole("button", { name: "Attach files" }));
   expect(await screen.findByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt");
-  await user.type(screen.getByRole("textbox", { name: "Message" }), "What is the budget?{Enter}");
-  expect(calls.find((c) => c.cmd === "chat_create")?.args).toMatchObject({ provider: "claudeCode", accountId: null, folder: null, model: "" });
+  // A folder is required before the first message: files the AI creates are saved there.
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "What is the budget?");
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(/Choose a folder first/)).toBeVisible();
+  expect(calls.some((c) => c.cmd === "chat_create")).toBe(false);
+  await user.click(screen.getByRole("button", { name: /Choose folder/ }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(calls.find((c) => c.cmd === "chat_create")?.args).toMatchObject({ provider: "claudeCode", accountId: null, folder: "/home/u/skills/tidy", model: "" }));
   await waitFor(() => expect(calls.find((c) => c.cmd === "chat_send")?.args).toMatchObject({ id: "c1", text: "What is the budget?", attachments: ["/home/u/notes.txt"] }));
   const log = screen.getByRole("log", { name: "Messages" });
   expect(await within(log).findByText("120")).toBeVisible();
@@ -1306,4 +1337,39 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   expect(within(log).getByText("Used 1 action")).toBeVisible();
   expect(await screen.findByRole("tab", { name: "What is the budget?" })).toBeVisible();
   expect(screen.getByLabelText("1 open chats")).toHaveTextContent("1");
+  // The model picker sits beside Send and changes the model for later replies.
+  const chatModel = within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(chatModel).toBeEnabled());
+  await user.selectOptions(chatModel, "sonnet");
+  expect(calls.find((c) => c.cmd === "chat_set_model")?.args).toEqual({ id: "c1", model: "sonnet" });
+  // Project memory edits the folder's CLAUDE.md, shared by every chat there.
+  await user.click(screen.getByRole("button", { name: "Project memory" }));
+  await user.type(await screen.findByRole("textbox", { name: "Project memory" }), "Use metric units.");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(calls.find((c) => c.cmd === "chat_memory_set")?.args).toEqual({ id: "c1", content: "Use metric units." });
+  expect(await screen.findByText(/New replies in this folder use it/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  // AskUserQuestion shows as questions to pick from (or write), sent back with Submit.
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "ask: plan the dashboard{Enter}");
+  const form = await screen.findByRole("alertdialog", { name: "The AI has questions" });
+  const submit = within(form).getByRole("button", { name: "Submit" });
+  expect(submit).toBeDisabled();
+  await user.click(within(form).getByRole("button", { name: /Postgres/ }));
+  await user.click(within(form).getByRole("button", { name: "users" }));
+  await user.type(within(form).getByRole("textbox", { name: "Other answer: Which tables?" }), "logs");
+  await user.click(submit);
+  await waitFor(() => expect(calls.find((c) => c.cmd === "chat_permission")?.args).toEqual({
+    id: "q1", allow: true, answers: { "Which database?": "Postgres", "Which tables?": "users, logs" },
+  }));
+});
+
+test("New chat starts in the Documents folder, which can be changed", async () => {
+  documentsDir = "/home/u/Documents";
+  localStorage.removeItem("orkivo.chats.open");
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Chats" }));
+  expect(await screen.findByRole("button", { name: /Documents/ })).toHaveAttribute("title", "/home/u/Documents");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "hi{Enter}");
+  await waitFor(() => expect(calls.find((c) => c.cmd === "chat_create")?.args).toMatchObject({ folder: "/home/u/Documents" }));
 });

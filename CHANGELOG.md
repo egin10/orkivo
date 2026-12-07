@@ -12,6 +12,11 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 - Databases: edit which accounts can use a connection (add or remove accounts) without entering its connection string again, after reviewing the commands.
 - Chats: replies can show charts (bar, line, pie, doughnut, radar, scatter and more) drawn with Chart.js from a ```chart JSON block, in Orkivo colours; Claude is told it can use them.
 - Chats: a toast and a sound tell you when a chat waits for Allow / Deny while you are elsewhere. Claude is told to draw charts as ```chart blocks instead of ASCII bars, and text after a tool call no longer runs into the text before it.
+- Chats: images in a reply show inline, and pages, images and PDFs it names open in a sandboxed preview from the chat folder. Charts fill their card.
+- Overview usage: Claude limits reported during a chat (5-hour and 7-day) update the named account's usage, merged with the window not reported. Opening a chat from a notification scrolls to its latest message, also after images and charts load.
+- Model pickers list the models each Claude login actually offers, read from Claude Code (the initialize request the Agent SDK uses, no prompt sent), instead of fixed aliases. Chats have the model picker beside Send, also in a running chat.
+- New chats need a folder (files the AI creates are saved there): it starts as your Documents folder and can be changed; Send stays disabled without one.
+- Chats: questions from Claude (AskUserQuestion) show as options you pick or answer in your own words, then Submit, like the Claude CLI. A Project memory button edits the folder's CLAUDE.md / AGENTS.md, shared by every chat in that folder. Shorter account ("Claude - gin") and model labels and narrower pickers on the New chat page.
 - Clicking a chat or agent notification opens that chat or session. Agent notifications appear only in Developer mode. The chat progress buddy is a random pixel critter (buddy, T-rex, bird, running cat or hopping frog) in a random Orkivo colour.
 - Dark mode uses neutral greys instead of purple-tinted backgrounds; the lavender brand colour stays.
 - Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.
