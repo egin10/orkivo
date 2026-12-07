@@ -136,6 +136,10 @@ export default function App() {
     setChatNotes((n) => [...n, { id: `${chatId}:${Date.now()}`, chatId, title, failed }].slice(-3));
     if (typeof Audio !== "undefined") void new Audio(finishedSound).play()?.catch(() => {});
   }, []);
+  const chatAsking = useCallback((chatId: string, title: string) => {
+    setChatNotes((n) => [...n, { id: `${chatId}:ask:${Date.now()}`, chatId, title, failed: false, asking: true }].slice(-3));
+    if (typeof Audio !== "undefined") void new Audio(askingSound).play()?.catch(() => {});
+  }, []);
   const dismissChatNote = useCallback((id: string) => setChatNotes((n) => n.filter((x) => x.id !== id)), []);
   const [chatStart, setChatStart] = useState<{ folder: string; n: number } | null>(null);
   const openChat = (workspace: Workspace) => {
@@ -261,7 +265,7 @@ export default function App() {
           space={space} hosts={hosts} />
         {section === "Databases" && <Databases onChange={setDbCount} />}
         {/* Kept mounted so a reply keeps streaming while another page is shown. */}
-        <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} startIn={chatStart} focus={chatFocus} onActivity={setChatActivity} onFinished={chatFinished} /></div>
+        <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} startIn={chatStart} focus={chatFocus} onActivity={setChatActivity} onFinished={chatFinished} onAsking={chatAsking} /></div>
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
         {!isSessions && (
           <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border pt-2 font-mono text-xs text-muted-foreground">

@@ -34,7 +34,7 @@ function useTargets() {
 /** Chats for everyday users (ADR 0020): Claude Desktop style conversations with a chosen account. */
 export type ChatActivity = { open: number; working: { id: string; title: string }[] };
 
-export function Chats({ visible, startIn, focus, onActivity, onFinished }: {
+export function Chats({ visible, startIn, focus, onActivity, onFinished, onAsking }: {
   visible: boolean;
   startIn?: { folder: string; n: number } | null;
   /** Selects an open chat tab (from the sidebar's Working list). */
@@ -42,6 +42,8 @@ export function Chats({ visible, startIn, focus, onActivity, onFinished }: {
   onActivity?: (activity: ChatActivity) => void;
   /** A reply ended while its chat was not on screen. */
   onFinished?: (id: string, title: string, failed: boolean) => void;
+  /** A chat asks the user to allow an action while it is not on screen. */
+  onAsking?: (id: string, title: string) => void;
 }) {
   const [open, setOpen] = useState<string[]>(() => {
     try { return JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]; } catch { return []; }
@@ -111,6 +113,7 @@ export function Chats({ visible, startIn, focus, onActivity, onFinished }: {
             onSaved={() => void reloadRecent()}
             onWorking={(busy) => setWorking((w) => busy ? (w.includes(id) ? w : [...w, id]) : w.filter((x) => x !== id))}
             onDone={(title, failed, seen) => { if (!seen) onFinished?.(id, title, failed); }}
+            onAsk={(seen) => { if (!seen) onAsking?.(id, titles[id] ?? "Chat"); }}
             onMissing={() => close(id)} />
         ))}
       </div>
@@ -281,7 +284,7 @@ function Composer({ visible, busy, onSend, onStop, footer, placeholder, autoFocu
   );
 }
 
-function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone }: {
+function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone, onAsk }: {
   id: string;
   visible: boolean;
   label: (t: Target) => string;
@@ -292,6 +295,8 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
   onWorking?: (busy: boolean) => void;
   /** `seen`: the chat was on screen when the reply ended. */
   onDone?: (title: string, failed: boolean, seen: boolean) => void;
+  /** An action waits for Allow / Deny; `seen` as for onDone. */
+  onAsk?: (seen: boolean) => void;
 }) {
   const [chat, setChat] = useState<CliChat | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
@@ -300,8 +305,8 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
   // Tools the user allowed for the rest of this chat while Orkivo is open.
   const allowed = useRef(new Set<string>());
   // Parent callbacks change every render; the load runs once per chat.
-  const parent = useRef({ onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, visible });
-  useEffect(() => { parent.current = { onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, visible }; });
+  const parent = useRef({ onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, onAsk, visible });
+  useEffect(() => { parent.current = { onTitle, onMissing, onSaved, takeFirst, onWorking, onDone, onAsk, visible }; });
 
   const send = useCallback(async (base: CliChat, text: string, files: string[]) => {
     setError("");
@@ -311,7 +316,11 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
     let title = base.title;
     let failed = false;
     try {
-      const saved = await api.chatSend(id, text, files, (ev) => setPending((p) => {
+      const saved = await api.chatSend(id, text, files, (ev) => {
+        if (ev.kind !== "text" && ev.kind !== "step" && !allowed.current.has(ev.tool)) {
+          parent.current.onAsk?.(parent.current.visible && document.hasFocus());
+        }
+        setPending((p) => {
         if (!p) return p;
         if (ev.kind === "text") return { ...p, text: p.text + ev.text };
         if (ev.kind === "step") return { ...p, steps: [...p.steps, ev.step] };
@@ -321,7 +330,8 @@ function ChatView({ id, visible, label, takeFirst, onTitle, onSaved, onMissing, 
           return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail, answer: "session" }] };
         }
         return { ...p, asks: [...p.asks, { id: ev.id, tool: ev.tool, step: ev.step, detail: ev.detail }] };
-      }));
+        });
+      });
       setChat(saved);
       title = saved.title;
       failed = !!saved.messages.at(-1)?.error;

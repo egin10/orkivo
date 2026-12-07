@@ -145,25 +145,27 @@ export function WorkingChats({ chats, onOpen }: { chats: { id: string; title: st
   );
 }
 
-export type ChatCompletion = { id: string; chatId: string; title: string; failed: boolean };
+export type ChatCompletion = { id: string; chatId: string; title: string; failed: boolean; asking?: boolean };
 
 export function ChatFinishedToast({ completion, onDismiss, onOpen }: {
   completion: ChatCompletion;
   onDismiss: (id: string) => void;
   onOpen: (chatId: string) => void;
 }) {
-  const { id, chatId, title, failed } = completion;
+  const { id, chatId, title, failed, asking } = completion;
   useEffect(() => {
     const timer = window.setTimeout(() => onDismiss(id), TOAST_DURATION_MS);
     return () => window.clearTimeout(timer);
   }, [id, onDismiss]);
   return (
-    <section aria-label="Chat reply finished" className="pointer-events-auto cursor-pointer neo-surface bg-card p-3 text-sm text-card-foreground"
+    <section aria-label={asking ? "Chat needs your input" : "Chat reply finished"} className="pointer-events-auto cursor-pointer neo-surface bg-card p-3 text-sm text-card-foreground"
       onClick={() => { onOpen(chatId); onDismiss(id); }}>
       <div className="flex items-start gap-2">
-        <CircleCheck aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-destructive" : "text-success"}`} />
+        {asking
+          ? <CircleHelp aria-hidden className="mt-0.5 size-4 shrink-0 text-brand" />
+          : <CircleCheck aria-hidden className={`mt-0.5 size-4 shrink-0 ${failed ? "text-destructive" : "text-success"}`} />}
         <div role="status" className="min-w-0 flex-1">
-          <p className="break-words font-semibold">{failed ? "Chat reply failed" : "Chat reply is ready"}</p>
+          <p className="break-words font-semibold">{asking ? "Chat needs your approval" : failed ? "Chat reply failed" : "Chat reply is ready"}</p>
           <p className="break-words text-xs text-muted-foreground">{title}</p>
         </div>
         <Button variant="ghost" size="icon-xs" aria-label="Open chat" title="Open chat" onClick={(e) => { e.stopPropagation(); onOpen(chatId); onDismiss(id); }}><MessagesSquare aria-hidden /></Button>

@@ -11,6 +11,7 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 - Chats: the sidebar shows how many chat tabs are open; in Simple mode it lists the chats that are replying; a toast and a sound tell you when a reply finishes while you are elsewhere; an opened chat scrolls to its latest message.
 - Databases: edit which accounts can use a connection (add or remove accounts) without entering its connection string again, after reviewing the commands.
 - Chats: replies can show charts (bar, line, pie, doughnut, radar, scatter and more) drawn with Chart.js from a ```chart JSON block, in Orkivo colours; Claude is told it can use them.
+- Chats: a toast and a sound tell you when a chat waits for Allow / Deny while you are elsewhere. Claude is told to draw charts as ```chart blocks instead of ASCII bars, and text after a tool call no longer runs into the text before it.
 - Clicking a chat or agent notification opens that chat or session. Agent notifications appear only in Developer mode. The chat progress buddy is a random pixel critter (buddy, T-rex, bird, running cat or hopping frog) in a random Orkivo colour.
 - Dark mode uses neutral greys instead of purple-tinted backgrounds; the lavender brand colour stays.
 - Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.

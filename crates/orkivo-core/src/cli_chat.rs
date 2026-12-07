@@ -151,6 +151,8 @@ pub enum ChatEvent {
 enum Parsed {
     Session(String),
     Text(String),
+    /// A new text block starts (e.g. after a tool call); separates it from the text before.
+    Break,
     Step(Step),
     /// Final reply text when no text was streamed.
     Final(String),
@@ -272,7 +274,7 @@ pub fn create(
 }
 
 /// Tells Claude that Orkivo draws charts (Markdown.tsx renders ```chart blocks with Chart.js).
-pub const CHART_HINT: &str = "Orkivo shows charts: when a chart helps, write a fenced code block with the language `chart` containing a plain JSON Chart.js config ({\"type\": \"bar\"|\"line\"|\"pie\"|\"doughnut\"|\"radar\"|\"scatter\"|..., \"data\": {\"labels\": [...], \"datasets\": [{\"label\": ..., \"data\": [...]}]}, \"options\": {...}}). JSON only, no functions; colours are optional.";
+pub const CHART_HINT: &str = "Orkivo renders charts. Whenever you show numbers as a chart or graph, do not draw it with ASCII or Unicode blocks; write a fenced code block whose language is `chart` and whose body is a plain JSON Chart.js config, for example:\n```chart\n{\"type\": \"bar\", \"data\": {\"labels\": [\"A\", \"B\"], \"datasets\": [{\"label\": \"Count\", \"data\": [3, 5]}]}}\n```\nTypes: bar, line, pie, doughnut, polarArea, radar, scatter, bubble. JSON only (no functions or comments); colours and options are optional; at most 5000 data points.";
 
 /// CLI arguments for one message; the prompt itself goes to stdin. `extra_dir` is another folder
 /// the AI may read (the chat's attachments when it works in a folder the user chose).
@@ -390,6 +392,12 @@ fn parse_claude(v: &Value) -> Vec<Parsed> {
         Some("system") if str_at("/subtype") == Some("init") => str_at("/session_id")
             .map(|s| vec![Parsed::Session(s.into())])
             .unwrap_or_default(),
+        Some("stream_event")
+            if str_at("/event/type") == Some("content_block_start")
+                && str_at("/event/content_block/type") == Some("text") =>
+        {
+            vec![Parsed::Break]
+        }
         Some("stream_event")
             if str_at("/event/type") == Some("content_block_delta")
                 && str_at("/event/delta/type") == Some("text_delta") =>
@@ -671,6 +679,11 @@ async fn run(
                                 reply.text.push_str(&t);
                                 emit(ChatEvent::Text { text: t });
                             }
+                            Parsed::Break if !reply.text.is_empty() && !reply.text.ends_with("\n\n") => {
+                                let gap = if reply.text.ends_with('\n') { "\n" } else { "\n\n" };
+                                reply.text.push_str(gap);
+                                emit(ChatEvent::Text { text: gap.into() });
+                            }
                             Parsed::Step(s) if reply.steps.len() < MAX_STEPS => {
                                 reply.steps.push(s.clone());
                                 emit(ChatEvent::Step { step: s });
@@ -881,6 +894,7 @@ mod tests {
     fn claude_stream_json_is_parsed() {
         let lines = [
             r#"{"type":"system","subtype":"init","session_id":"s1","cwd":"/x"}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}"#,
             r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel"}}}"#,
             r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/notes.txt"}},{"type":"tool_use","name":"mcp__dbhub__execute_sql","input":{}}]}}"#,
             r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#,
@@ -896,6 +910,7 @@ mod tests {
             got,
             vec![
                 Parsed::Session("s1".into()),
+                Parsed::Break,
                 Parsed::Text("hel".into()),
                 Parsed::Step(Step {
                     kind: "read".into(),

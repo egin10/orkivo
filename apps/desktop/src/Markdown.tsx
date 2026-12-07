@@ -13,7 +13,9 @@ export function Markdown({ text }: { text: string }) {
       const code: string[] = [];
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) code.push(lines[i++]);
-      i++;
+      // Older replies glued the next text to the closing fence ("```Plan: ..."); keep that text.
+      const rest = i < lines.length ? lines[i].replace(/^\s*```/, "") : "";
+      if (rest.trim()) lines[i] = rest; else i++;
       const spec = /^chart(js)?$/i.test(fence[1]) ? chartSpec(code.join("\n")) : null;
       blocks.push(spec ? <Chart key={blocks.length} spec={spec} /> : <CodeBlock key={blocks.length} lang={fence[1]} code={code.join("\n")} />);
       continue;

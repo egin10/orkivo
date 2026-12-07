@@ -31,3 +31,9 @@ test("chart blocks accept plain Chart.js JSON only; anything else stays code", (
   render(<Markdown text={"```chart\nnot json\n```"} />);
   expect(screen.getByText("not json")).toBeTruthy();
 });
+
+test("text glued to a closing fence is kept after the code block", () => {
+  render(<Markdown text={"```sql\nSELECT 1\n```Plan: index scan."} />);
+  expect(screen.getByText("SELECT 1")).toBeTruthy();
+  expect(screen.getByText("Plan: index scan.")).toBeTruthy();
+});
