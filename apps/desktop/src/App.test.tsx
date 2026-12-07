@@ -700,6 +700,28 @@ test("shows the running version and installs an available update only on request
   expect(await screen.findByText("Update installed. Close and reopen Orkivo to use it.")).toBeVisible();
 });
 
+test("checks for updates every 6 hours and does not repeat a dismissed version", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<App />);
+    const checks = () => calls.filter((call) => call.cmd === "check_app_update").length;
+    await waitFor(() => expect(checks()).toBe(1));
+    appRelease = { version: "0.1.0", canInstall: false };
+    await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000));
+    expect(checks()).toBe(2);
+    const toast = await screen.findByRole("region", { name: "Orkivo update" });
+    fireEvent.click(within(toast).getByRole("button", { name: /dismiss|close/i }));
+    await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000));
+    expect(checks()).toBe(3);
+    expect(screen.queryByRole("region", { name: "Orkivo update" })).toBeNull();
+    appRelease = { version: "0.2.0", canInstall: false };
+    await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000));
+    expect(await screen.findByText("Orkivo v0.2.0 available")).toBeVisible();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("opens Orkivo Releases when the package cannot update in place", async () => {
   appRelease = { version: "0.1.0", canInstall: false };
   const user = userEvent.setup();

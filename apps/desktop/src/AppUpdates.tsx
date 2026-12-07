@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Button } from "@/components/ui/button";
 import { api, errorMessage, type AppRelease } from "@/ipc";
+
+const UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
 
 type Status = "checking" | "ready" | "installing" | "installed" | "failed";
 
@@ -12,6 +14,8 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
   const [release, setRelease] = useState<AppRelease | null>(null);
   const [status, setStatus] = useState<Status>("ready");
   const [message, setMessage] = useState("");
+  // A dismissed version is not shown again by the periodic check; a newer one is.
+  const dismissed = useRef<string | null>(null);
 
   async function check() {
     setStatus("checking");
@@ -31,11 +35,14 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
     void getVersion().then((value) => {
       if (current) setVersion(value);
     }, () => {});
-    void api.checkAppUpdate().then((latest) => {
-      if (!current) return;
-      setRelease(latest ?? null);
+    const poll = () => void api.checkAppUpdate().then((latest) => {
+      // A failed or empty check keeps any release already shown.
+      if (current && latest && latest.version !== dismissed.current) setRelease(latest);
     }, () => {});
-    return () => { current = false; };
+    poll();
+    // Long-running windows still hear about new releases.
+    const timer = window.setInterval(poll, UPDATE_CHECK_MS);
+    return () => { current = false; window.clearInterval(timer); };
   }, []);
 
   async function openReleases() {
@@ -76,7 +83,7 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
               )}
             </div>
             <Button variant="ghost" size="icon-xs" aria-label="Dismiss update notification"
-              disabled={busy} onClick={() => setRelease(null)}><X aria-hidden /></Button>
+              disabled={busy} onClick={() => { dismissed.current = release.version; setRelease(null); }}><X aria-hidden /></Button>
           </div>
           {status !== "installed" && (
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1">
