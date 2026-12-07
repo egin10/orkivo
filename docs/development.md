@@ -64,7 +64,7 @@ Releases need the maintainer's approval at every outward step.
 1. Add notes under `## [Unreleased]` in `CHANGELOG.md`.
 2. Run `python3 scripts/bump_version.py X.Y.Z`. It sets the version in `package.json`, `package-lock.json`, `tauri.conf.json`, both `Cargo.toml` files and `Cargo.lock`, and dates the changelog section. Review the diff and commit it as `Release vX.Y.Z`.
 3. Push `main` and the tag `vX.Y.Z`. The **Release** workflow checks that the tag matches the app version, builds installers for Linux (`.deb`, `.AppImage`), macOS (`.dmg`) and Windows (`.msi`, `.exe`), and uploads them with `SHA256SUMS` to a **draft** GitHub Release.
-4. Test the draft installers natively, then publish the release on GitHub.
+4. Test the draft installers natively, including `install.sh` and `install.ps1` once the release is public, then publish the release on GitHub. The install scripts pick assets by name (`*_amd64.AppImage`, `*_aarch64.dmg`, `*_x64-setup.exe`) and require `SHA256SUMS`; keep those names if the release workflow changes.
 
 One-time setup:
 

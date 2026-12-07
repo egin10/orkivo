@@ -6,7 +6,43 @@ title: Install
 
 # Install
 
-## Linux x64 (Beta)
+## Install script (recommended)
+
+The scripts download the latest release, verify it against the release's `SHA256SUMS` and install for your user only (no `sudo` or administrator rights).
+
+**Linux x64 or macOS (Apple silicon), in a terminal:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egin10/orkivo/main/install.sh | sh
+```
+
+**Windows x64, in a normal PowerShell window:**
+
+```powershell
+irm https://raw.githubusercontent.com/egin10/orkivo/main/install.ps1 | iex
+```
+
+Read the scripts before running them: [install.sh](https://github.com/egin10/orkivo/blob/main/install.sh) · [install.ps1](https://github.com/egin10/orkivo/blob/main/install.ps1).
+
+| | Installs to | Notes |
+|---|---|---|
+| Linux | `~/.local/bin/orkivo` (AppImage) plus an app menu entry | Add `~/.local/bin` to `PATH` to run `orkivo` from a terminal |
+| macOS | `~/Applications/Orkivo.app` | Not signed by Apple yet: open it once with right-click → **Open**. The script prints the optional `xattr` command but never runs it for you |
+| Windows | Per-user install from the `.exe` installer, listed in the Start menu | Not code-signed yet: SmartScreen may ask you to choose **More info → Run anyway** |
+
+To remove Orkivo (your data is kept):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/egin10/orkivo/main/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/egin10/orkivo/main/install.ps1))) -Uninstall
+```
+
+The scripts need a published release. Intel Macs and Windows on ARM have no release build yet; build from source instead.
+
+## Linux x64 (Beta), manual install
 
 Installers are unsigned. Get them from the **CI** workflow run manually on GitHub (artifact `orkivo-linux-x64`), or build them yourself (see [Development](development.md)) with `npm run tauri build -- --bundles deb,appimage`; output lands in `target/release/bundle/`.
 

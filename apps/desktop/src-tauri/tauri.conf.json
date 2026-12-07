@@ -25,6 +25,9 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    },
     "resources": {
       "../../../LICENSE": "LICENSE",
       "../../../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md"

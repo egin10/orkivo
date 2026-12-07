@@ -29,31 +29,37 @@ Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agen
 
 ## Quick start
 
-Orkivo needs Rust (via rustup), Node 26 with npm, and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS. Install Claude Code or Codex if you want to run agents.
+Install Claude Code or Codex if you want to run agents. Building from source also needs Rust (via rustup), Node 26 with npm and the [Tauri system packages](https://v2.tauri.app/start/prerequisites/) for your OS.
 
 ### 1. Get Orkivo
 
-**Linux x64:** download the `.AppImage` or `.deb` from [Releases](https://github.com/egin10/orkivo/releases).
+**Linux or macOS — run as your own user:**
 
 ```sh
-chmod +x Orkivo_*.AppImage && ./Orkivo_*.AppImage
-# or
-sudo apt install ./Orkivo_*_amd64.deb
+curl -fsSL https://raw.githubusercontent.com/egin10/orkivo/main/install.sh | sh
 ```
 
-**From source (any OS):**
+**Windows — paste into a normal PowerShell window:**
 
-```sh
-git clone https://github.com/egin10/orkivo.git
-cd orkivo/apps/desktop
-npm ci
-npm run tauri dev
+```powershell
+irm https://raw.githubusercontent.com/egin10/orkivo/main/install.ps1 | iex
 ```
+
+The scripts download the latest release, verify its SHA-256 checksum and install without admin rights. Read them before running: [install.sh](install.sh) · [install.ps1](install.ps1).
 
 > **Unsigned builds:** macOS and Windows installers are not code-signed yet. macOS: right-click the app and choose **Open**. Windows: **More info → Run anyway** in SmartScreen.
 
 <details>
 <summary><b>Other installation methods</b></summary>
+
+- **Manual download:** get the `.AppImage`, `.deb`, `.dmg`, `.msi` or `.exe` from [Releases](https://github.com/egin10/orkivo/releases). On Debian or Ubuntu: `sudo apt install ./Orkivo_*_amd64.deb`.
+
+- **From source (any OS):**
+
+  ```sh
+  git clone https://github.com/egin10/orkivo.git
+  cd orkivo/apps/desktop && npm ci && npm run tauri dev
+  ```
 
 - **Build installers yourself:**
 
