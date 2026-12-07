@@ -102,7 +102,7 @@ In **Spaces**, use **Start agent**, pick the provider, account and model, and wo
 | [User guide](docs/guide.md) | Overview, Workspaces, Databases, Spaces and Files, Search, Agents, Settings, sharing and account usage |
 | [Development](docs/development.md) | Repository layout, prerequisites, checks and the release process |
 | [Architecture](docs/ARCHITECTURE.md) | Core, IPC, session supervisor, storage and security boundaries |
-| [Roadmap](docs/ROADMAP.md) | Delivery sequence and acceptance gates |
+| [Product overview](docs/PRD.md) · [Roadmap](docs/ROADMAP.md) | Vision, principles and scope; what is done, next and later |
 | [Decision records](docs/adr/README.md) | ADRs for stack, providers, sessions, updates, SSH spaces and databases |
 
 ## Security & privacy

@@ -1,48 +1,30 @@
-# Orkivo — Product Requirements Document
-
-Status: Product direction agreed | 2026-12-06
+# Orkivo — Product overview
 
 ## Vision
-Orkivo is a local-first workspace for developers and engineering teams running CLI agents across software projects.
+Orkivo is a local-first desktop workspace for developers who run CLI agents such as Claude Code and Codex across their projects: real terminals, several accounts side by side, and the files, changes and tools those agents work with, in one place.
 
-## Users and problem
-Developer Alpha serves developers and small engineering teams using multiple CLI agents, including several Claude Code logins side by side. The product addresses fragmented configurations, scattered sessions, and difficulty returning to previous work.
+## Who it is for
+Developers and small teams who use more than one CLI agent or account, work across several repositories and machines, and want to see what their agents are doing without giving up their own terminal.
 
-## Product principles
-- Local-first: no Orkivo account or cloud required for desktop releases; online providers still require internet and their own authentication.
-- Provider-neutral: explicit capability detection; no promises of feature parity.
-- Privacy by default: no outbound product telemetry by default; no credential, prompt, source code or terminal output uploads.
-- User control: explicit install/update consent, visible process state, cancellation and review of permissions.
-- General-purpose workspace: a workspace can exist without a folder. Folder association and Git are optional.
+## Principles
+- **Local-first.** No Orkivo account or cloud service is needed. Online providers still need the internet and their own sign-in.
+- **Provider-neutral.** Features depend on detected provider capabilities; Orkivo does not promise parity between providers.
+- **Private by default.** No telemetry. Orkivo never uploads credentials, prompts, source code or terminal output, and never collects provider credentials: sign-in happens in each provider's own CLI.
+- **User in control.** Installs, updates, plugin changes and anything that may run code need explicit approval. Running processes are visible and can be stopped.
+- **Honest about safety.** A workspace folder is not a sandbox; shells and agents run with the user's permissions.
 
-## Release scope
+## Scope today
+- **Spaces:** terminal tabs on this computer or on SSH hosts, with splits, agents beside the shell, and Files and Changes drawers that follow the selected pane.
+- **Accounts:** several local profiles per provider, each isolated in its own provider config folder.
+- **Plugins and Skills:** installed items grouped by provider and account; changes target chosen accounts after review; share packages to exchange Skills and plugins.
+- **Databases:** read-only database access for agents through DBHub (MCP).
+- **Overview:** workspaces, running agents and per-account usage.
 
-- **Spaces** hold terminal tabs on this computer (Local) or on user-added SSH hosts. Shells and agent sessions run in a real PTY. Users select a connection profile and model before launching an agent. A running session keeps its selected profile and model. Accounts use provider-native sign-in and are independent of workspaces and model selection.
-- **Accounts** supports multiple local profiles per supported provider. Validate Claude Code first using separate `CLAUDE_CONFIG_DIR` directories, then Codex CLI using separate `CODEX_HOME` directories and a validated credential storage mode. Extend to other providers after proving their account isolation. Removing a profile unregisters it and preserves provider data.
-- **Skills and Plugins** each show installed items grouped by provider, then by named account or connection profile, including the provider's default profile. Each group shows its own installed items and known version, source, scope and enabled state. Show distinct empty, unknown and unavailable states. Shared installations identify their scope. Catalog entries and import-only items appear separately from installed inventory.
-- **Extension changes** target explicitly selected compatible profiles. Preview affected profiles and changes before apply, require explicit approval for plugin hooks, and show results per profile. Personal tools and provider-managed data remain under user control.
-- **Public Beta** uses a single developer workspace with Overview, Workspaces, Spaces and Settings (Accounts, Plugins, Skills, General); usage is shown on Overview. Advertise only native-validated platforms and capabilities. Linux x64 and macOS ARM64 are the initial targets. See the roadmap for account and extension acceptance gates.
+## Not in scope
+Hosted inference, credential sharing, universal quota monitoring, mobile apps and a marketplace. Remote Host, optional Cloud sync, workflows and a curated Hub are ideas for later, built only if there is demand (see the [roadmap](ROADMAP.md)).
 
-## Data and privacy
-
-Attachments reference existing files by default. Copying into a workspace is optional. Show the destination and content to be sent before provider transmission and obtain explicit approval. If a file disappears or access is revoked, keep history readable and require the user to select a file again before sending. If content changes, show that it changed and require approval of the new version.
-
-Persist conversation history and generated artifacts locally. Terminal transcript persistence and cloud sync are off by default. Export and deletion cover Orkivo-managed data and explain the scope of provider-managed retention. Credential handling stays local or with the provider's official flow; Orkivo Cloud never collects provider credentials.
-
-## Beyond Public Beta
-
-Remote Host, optional Cloud, orchestration, and a curated Hub are product hypotheses. Hosted inference, universal quota monitoring, and credential sharing are outside the current scope.
-
-## Non-functional requirements
-- UI remains responsive while agents run; bounded output buffer and backpressure; no UI-thread blocking.
-- Local database migrations are transactional where supported; backup before destructive migration; test recovery.
-- No secrets in logs or exports. Default session metadata only; raw terminal output ephemeral and bounded.
-- Native UAT per advertised OS/architecture, including resize, cancellation, Unicode and crash recovery.
-- Proposed performance targets on reference Linux/macOS machines: cold start <= 3 s excluding provider startup; these are targets, not guarantees.
-- Idle memory target (revised 2026-12-06, human decision): **Linux x86_64 release build: <= 350 MiB total idle PSS**, summed over the app and its WebView processes (WebKitWebProcess, WebKitNetworkProcess), excluding provider processes; measured with PSS over those processes. macOS gets its own baseline and target, measured on the Mac mini M2 when available. History: the earlier target was <= 150 MiB; Phase 00 measured 308 MiB and Phase 02 310–313 MiB, which exceeded it, mostly because of shared WebKitGTK/Mesa libraries (~156 MiB).
-
-## Business model (hypotheses)
-Community Edition stays free and local-first. Personal Pro, Team, Enterprise, self-hosted offerings, and Hub revenue are hypotheses. AI provider costs are separate from Orkivo subscriptions. Validate willingness to pay before building billing. Distribution via GitHub releases, docs, developer communities and direct pilots. Orkivo source and documentation are open source under the [MIT License](../LICENSE). Third-party code, tools, assets and extensions retain their own licenses. Trademark and domain decisions remain open.
-
-## Success gates
-Internal: daily use on Linux/macOS for one week, no critical process/credential bugs. Beta: target 20 testers, 5 team conversations, measure activation (first successful session), repeat session use, week-2 retention, crash-free sessions and support burden with consent. Commercial: paid pilot commitments and validated remote/cloud security before general availability.
+## Quality targets
+- The UI stays responsive while agents run; terminal output is bounded and never blocks the UI thread.
+- Database migrations are transactional; secrets never appear in logs or exports.
+- Each advertised platform passes native testing, including resize, cancellation, Unicode and crash recovery.
+- Targets on reference Linux machines: cold start within 3 s (excluding provider startup) and at most 350 MiB idle memory (PSS of the app and its WebView processes). These are targets, not guarantees.
