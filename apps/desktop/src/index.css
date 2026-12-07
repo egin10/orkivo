@@ -142,6 +142,12 @@
   * {
     @apply border-border outline-ring/50;
     }
+  /* Everything clickable shows a hand cursor (Tailwind 4 no longer sets it on buttons). */
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]), [role="tab"], [role="menuitem"], [role="option"],
+  a[href], summary, select:not(:disabled), label[for], input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled) {
+    cursor: pointer;
+  }
+  button:disabled, select:disabled { cursor: not-allowed; }
   body {
     @apply bg-background text-foreground;
     }
@@ -364,3 +370,12 @@
     }
   }
 }
+
+/* Chats: the pixel buddy hops, blinks and walks while a reply is in progress. */
+@keyframes pixel-hop { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
+@keyframes pixel-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.1); } }
+@keyframes pixel-walk { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+.pixel-buddy { animation: pixel-hop 0.6s steps(2) infinite; }
+.pixel-buddy .pixel-eye { transform-box: fill-box; transform-origin: center; animation: pixel-blink 3s infinite; }
+.pixel-buddy .pixel-leg:nth-of-type(odd) { animation: pixel-walk 0.6s steps(2) infinite; }
+@media (prefers-reduced-motion: reduce) { .pixel-buddy, .pixel-buddy * { animation: none; } }

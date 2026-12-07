@@ -244,8 +244,8 @@ impl Store {
         Ok(())
     }
 
-    /// "Delete all Orkivo data": every workspace (and by cascade its sessions, conversations,
-    /// messages, attachment and export records) and every connection profile. Files on disk
+    /// "Delete all Orkivo data": every workspace (and by cascade its sessions) and every
+    /// connection profile. Files on disk
     /// are never touched. Refused while a session is active.
     pub async fn delete_all(&self) -> Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -274,9 +274,6 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         sqlx::query("DELETE FROM account_usage_snapshots")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM library_items")
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;

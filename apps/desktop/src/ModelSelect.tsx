@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { api, errorMessage, isIpcError, type ModelInfo, type ProviderKind } from "@/ipc";
+import { api, errorMessage, type ModelInfo, type ProviderKind } from "@/ipc";
 
 // One request per provider login per page load; the list rarely changes while the app is open.
 const cache = new Map<string, Promise<ModelInfo[]>>();
 function loadModels(provider: ProviderKind, accountId: string | null) {
-  // Claude's list comes from the API key, not the account, so all Claude accounts share it.
+  // Claude's list is its fixed aliases, the same for every account.
   const key = provider === "claudeCode" ? provider : `${provider}:${accountId ?? ""}`;
   let request = cache.get(key);
   if (!request) {
@@ -35,10 +35,7 @@ export function ModelSelect({ provider, accountId, value, onChange, defaultLabel
       (models) => { if (active) setState({ key, models }); },
       (error) => {
         if (!active) return;
-        const hint = isIpcError(error) && error.code === "NO_API_KEY"
-          ? "Save an Anthropic API key (Settings → Accounts → API credentials) to load Claude models."
-          : `Model list unavailable: ${errorMessage(error)}`;
-        setState({ key, error: hint });
+        setState({ key, error: `Model list unavailable: ${errorMessage(error)}` });
       },
     );
     return () => { active = false; };

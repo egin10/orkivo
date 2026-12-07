@@ -52,10 +52,9 @@ SSH spaces need `ssh` on `PATH`; Orkivo stores only the host name, destination a
 - **.deb** (Debian, Ubuntu): `sudo apt install ./Orkivo_*_amd64.deb`. Uninstall: `sudo apt remove orkivo`.
 
 Uninstalling removes the program only. Your data stays until you remove it:
-- Conversations and settings: `~/.local/share/dev.orkivo.desktop/`. Remove it with `rm -r ~/.local/share/dev.orkivo.desktop`, or first use **Settings → Delete all Orkivo data** inside the app.
-- The API key: in the system password store under `dev.orkivo.desktop`. "Delete all Orkivo data" removes it; otherwise use your keyring tool (for example Seahorse or KWalletManager).
-- Documents you attached and Markdown files you saved are yours and are never removed by Orkivo.
-- Anthropic keeps API data according to its own policy; deleting here does not affect it.
+- Chats, workspaces and settings: `~/.local/share/dev.orkivo.desktop/`. Remove it with `rm -r ~/.local/share/dev.orkivo.desktop`, or first use **Settings → Delete all Orkivo data** inside the app.
+- Folders you chose for chats are yours and are never removed by Orkivo.
+- Anthropic and OpenAI keep data according to their own policies; deleting here does not affect it.
 
 ## macOS and Windows (build from source)
 

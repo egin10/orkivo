@@ -322,14 +322,12 @@ pub async fn details(
 }
 
 /// Runs the confirmed provider executable with the account's home folder; stdout only, bounded.
-pub(crate) async fn run_cli(
+/// The confirmed provider executable (fingerprint re-checked) as a command, with the account's home set.
+pub(crate) async fn cli_command(
     store: &Store,
     kind: ProviderKind,
     config_dir: Option<&str>,
-    args: &[&str],
-    max: u64,
-    timeout: Duration,
-) -> Result<Vec<u8>> {
+) -> Result<tokio::process::Command> {
     let profile = store
         .list_profiles()
         .await?
@@ -340,14 +338,26 @@ pub(crate) async fn run_cli(
         })?;
     let exe = recheck_executable(Path::new(&profile.executable_path), &profile.fingerprint)?;
     let mut cmd = tokio::process::Command::new(&exe.path);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+    cmd.kill_on_drop(true);
     if let Some(d) = config_dir {
         cmd.env(kind.home_env(), d);
     }
+    Ok(cmd)
+}
+
+pub(crate) async fn run_cli(
+    store: &Store,
+    kind: ProviderKind,
+    config_dir: Option<&str>,
+    args: &[&str],
+    max: u64,
+    timeout: Duration,
+) -> Result<Vec<u8>> {
+    let mut cmd = cli_command(store, kind, config_dir).await?;
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     let mut child = cmd
         .spawn()
         .map_err(|e| Error::Io(format!("cannot run {}: {e}", kind.executable())))?;

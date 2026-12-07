@@ -3071,7 +3071,6 @@ dependencies = [
  "keyring",
  "portable-pty",
  "rcgen",
- "reqwest",
  "rustix",
  "serde",
  "serde_json",

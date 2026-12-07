@@ -4,7 +4,6 @@ import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { ProviderIcon } from "@/Agents";
-import { Chat } from "@/Chat";
 import { api, type SshHost } from "@/ipc";
 import { SessionHistory, SessionTerminal, type LiveSession, type SessionRequest } from "@/Terminal";
 
@@ -20,14 +19,14 @@ function readTabs(): SavedTabs | null {
     return null;
   }
 }
-type Status = { label: string; busy: boolean; conversationId?: string; workspaceId?: string };
+type Status = { label: string; busy: boolean; workspaceId?: string };
 
 export type TabInfo = { key: string; label: string; hostId?: string; provider?: string; selected: boolean };
 
 export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive, onTabs, space = "", hosts }: {
   /** Tab list for the sidebar (each space lists its terminals). */
   onTabs?: (tabs: TabInfo[]) => void;
-  kind: "terminal" | "chat";
+  kind: "terminal";
   /** Selected space: "" for Local, otherwise an SSH host id. Only that space's tabs are shown. */
   space?: string;
   /** Undefined until loaded, so saved remote tabs are not dropped early. */
@@ -40,11 +39,11 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
 }) {
   const [slots, setSlots] = useState<Pane[]>([{ key: "first" }]);
   const [selected, setSelected] = useState("first");
-  const [restored, setRestored] = useState(kind === "chat");
+  const [restored, setRestored] = useState(false);
   const [status, setStatus] = useState<Record<string, Status>>({});
   const [live, setLive] = useState<Record<string, LiveSession>>({});
   const counter = useRef(0);
-  const label = kind === "chat" ? "Chat" : "Terminal";
+  const label = "Terminal";
   const tab = slots.find((slot) => slot.key === selected);
   const paneBusy = (key?: string) => !!key && (!!status[key]?.busy || !!live[key]);
 
@@ -110,7 +109,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
   }
 
   // Each space keeps its own tabs; a space with none gets one, and selection follows the space.
-  const inSpace = (slot: Pane) => kind === "chat" || (slot.hostId ?? "") === space;
+  const inSpace = (slot: Pane) => (slot.hostId ?? "") === space;
   const shownSlots = slots.filter(inSpace);
   if (restored && kind === "terminal" && shownSlots.length === 0) {
     let key = `space-${space || "local"}`;
@@ -148,7 +147,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
   const report = (key: string, next: Status) => setStatus((all) => {
     const old = all[key];
     if (old?.label === next.label && old.busy === next.busy &&
-        old.conversationId === next.conversationId && old.workspaceId === next.workspaceId) return all;
+        old.workspaceId === next.workspaceId) return all;
     return { ...all, [key]: next };
   });
 
@@ -208,16 +207,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
           const shown = visible && slot.key === selected;
           return (
             <Tabs.Panel key={slot.key} value={slot.key} keepMounted hidden={!inSpace(slot)} className="min-h-0 flex-1 data-hidden:hidden">
-              {kind === "chat" ? <Chat
-                visible={shown}
-                onTabStatus={(next) => report(slot.key, next)}
-                onOpenExisting={(id) => {
-                  const open = slots.find((other) => other.key !== slot.key && status[other.key]?.conversationId === id);
-                  if (!open) return false;
-                  setSelected(open.key);
-                  return true;
-                }}
-              /> : slot.hostId && !hosts?.some((host) => host.id === slot.hostId) ? null : renderPane(slot, shown)}
+              {slot.hostId && !hosts?.some((host) => host.id === slot.hostId) ? null : renderPane(slot, shown)}
             </Tabs.Panel>
           );
         })}

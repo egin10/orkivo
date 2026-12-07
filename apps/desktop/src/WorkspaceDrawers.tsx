@@ -5,7 +5,7 @@ import { CodeView, DiffView, FileIcon } from "@/CodeView";
 import { SideDrawer } from "@/components/ui/history-drawer";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { api, errorMessage, type AttachmentPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
+import { api, errorMessage, type TextPreview, type Workspace, type WorkspaceChange, type WorkspaceDirectory } from "@/ipc";
 
 export function WorkspaceDrawers({ workspace, gitOnly = false, onAttach, sessionFor }: {
   workspace: Workspace | undefined;
@@ -370,7 +370,7 @@ function Changes({ workspace, sessionId, title }: Source) {
 
 /** Read-only file viewer: text only, up to 1 MiB, confined to the workspace folder by the backend. */
 function FileContent({ workspace, sessionId, path, note }: Source & { path: string; note?: string }) {
-  const [file, setFile] = useState<{ path: string; value: AttachmentPreview | string } | null>(null);
+  const [file, setFile] = useState<{ path: string; value: TextPreview | string } | null>(null);
   const [rendered, setRendered] = useState(false);
   const [openError, setOpenError] = useState("");
   const html = /\.html?$/i.test(path);

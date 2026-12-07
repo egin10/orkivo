@@ -1,5 +1,4 @@
 //! Read-only directory entries and Git output scoped to a saved workspace.
-use crate::chat::{self, AttachmentPreview};
 use crate::storage::validate_dir;
 use crate::{Error, Result};
 use serde::Serialize;
@@ -279,12 +278,66 @@ pub fn read_asset(root: &str, path: &str, max: u64) -> Result<Vec<u8>> {
     Ok(std::fs::read(file)?)
 }
 
-pub fn preview_attachment(root: &str, path: &str) -> Result<AttachmentPreview> {
+/// A UTF-8 text file of at most 1 MiB, for the Files viewer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextPreview {
+    pub path: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+    pub content: String,
+}
+
+const MAX_TEXT_PREVIEW: u64 = 1024 * 1024;
+
+pub fn preview_text(root: &str, path: &str) -> Result<TextPreview> {
+    use sha2::Digest;
     let file = resolve_entry(root, path)?;
-    let path = file
-        .to_str()
-        .ok_or_else(|| Error::InvalidInput("Attachment path is not UTF-8.".into()))?;
-    chat::preview_attachment(path)
+    let meta = std::fs::metadata(&file)?;
+    if !meta.is_file() {
+        return Err(Error::InvalidInput("not a file".into()));
+    }
+    let too_big = || Error::InvalidInput("file is larger than 1 MiB".into());
+    if meta.len() > MAX_TEXT_PREVIEW {
+        return Err(too_big());
+    }
+    let bytes = std::fs::read(&file)?;
+    if bytes.len() as u64 > MAX_TEXT_PREVIEW {
+        return Err(too_big());
+    }
+    let sha256 = sha2::Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let content = String::from_utf8(bytes)
+        .map_err(|_| Error::InvalidInput("only UTF-8 text files can be shown".into()))?;
+    Ok(TextPreview {
+        name: file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path: file.to_string_lossy().into_owned(),
+        size: content.len() as u64,
+        sha256,
+        content,
+    })
+}
+
+/// Names of the folders inside an absolute folder (for the path bar), sorted, at most `MAX_ENTRIES`.
+pub fn subfolders(dir: &str) -> Result<Vec<String>> {
+    let dir = validate_dir(dir)?;
+    let mut names: Vec<String> = dir
+        .read_dir()?
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.eq_ignore_ascii_case(".git"))
+        .take(MAX_ENTRIES)
+        .collect();
+    // Hidden folders last, like file managers.
+    names.sort_by_key(|n| (n.starts_with('.'), n.to_lowercase()));
+    Ok(names)
 }
 
 pub fn list_directory(root: &str, directory: &str) -> Result<DirectoryListing> {
@@ -519,6 +572,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subfolders_lists_only_folders_hidden_last() {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["b", "A", ".cache", ".git"] {
+            std::fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        std::fs::write(dir.path().join("file.txt"), "x").unwrap();
+        assert_eq!(
+            subfolders(dir.path().to_str().unwrap()).unwrap(),
+            ["A", "b", ".cache"]
+        );
+        assert!(subfolders("relative").is_err());
+    }
+
+    #[test]
     fn listing_is_scoped_and_hides_git_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_str().unwrap();
@@ -533,8 +600,8 @@ mod tests {
             "draft.md"
         );
         assert!(list_directory(root, "../").is_err());
-        assert!(preview_attachment(root, "../draft.md").is_err());
-        assert!(preview_attachment(root, "notes/draft.md").is_ok());
+        assert!(preview_text(root, "../draft.md").is_err());
+        assert_eq!(preview_text(root, "notes/draft.md").unwrap().size, 0);
         assert!(list_directory(root, ".git").is_err());
         #[cfg(unix)]
         {

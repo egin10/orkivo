@@ -10,18 +10,15 @@ beforeEach(() => {
   mockIPC((cmd, args) => {
     calls.push({ cmd, args });
     if (cmd === "data_folder") return "/home/r/.local/share/orkivo";
-    if (cmd === "export_all_history") return "/home/r/Orkivo export 1";
     return null;
   });
 });
 afterEach(() => (cleanup(), clearMocks()));
 
-test("states what is stored, sent and kept, and exports all history", async () => {
+test("states what is stored, sent and kept", async () => {
   render(<PrivacyCard />);
   expect(await screen.findByText("/home/r/.local/share/orkivo")).toBeTruthy();
-  expect(screen.getByText(/Deleting here does not delete anything at Anthropic/)).toBeTruthy();
-  await userEvent.click(screen.getByRole("button", { name: "Export all history" }));
-  expect((await screen.findByRole("status")).textContent).toContain("/home/r/Orkivo export 1");
+  expect(screen.getByText(/Deleting here does not delete anything at the provider/)).toBeTruthy();
 });
 
 test("delete all needs the typed word, then resets to first run", async () => {

@@ -12,9 +12,6 @@ export type ErrorCode =
   | "STORAGE"
   | "IO"
   | "CREDENTIAL_STORE_UNAVAILABLE"
-  | "NO_API_KEY"
-  | "ATTACHMENT_CHANGED"
-  | "PROVIDER_ERROR"
   | "BUSY";
 
 export interface IpcError {
@@ -69,6 +66,26 @@ export interface Account {
   model: string | null;
   isDefault: boolean;
 }
+/** A chat (ADR 0020): one provider CLI run per message, with the account's login. */
+export interface ChatStep { kind: "read" | "edit" | "search" | "web" | "command" | "tool"; label: string }
+export interface ChatMsg { role: "user" | "assistant"; text: string; steps: ChatStep[]; error: string | null; attachments?: string[] }
+export interface CliChat {
+  id: string;
+  provider: ProviderKind;
+  accountId: string | null;
+  model: string;
+  folder: string;
+  title: string;
+  session: string | null;
+  updatedAt: number;
+  messages: ChatMsg[];
+}
+export interface CliChatSummary { id: string; title: string; provider: ProviderKind; accountId: string | null; updatedAt: number }
+export type CliChatEvent =
+  | { kind: "text"; text: string }
+  | { kind: "step"; step: ChatStep }
+  /** The AI asks to do something; answer with `chatPermission`. */
+  | { kind: "permission"; id: string; tool: string; step: ChatStep; detail: string };
 export interface DbhubTarget {
   provider: ProviderKind;
   /** null = the provider's default login. */
@@ -199,63 +216,8 @@ export type SessionEvent =
   | { kind: "state"; state: SessionState }
   | { kind: "exit"; state: SessionState; exitCode: number | null; signal: string | null };
 
-export type MessageState = "STREAMING" | "COMPLETE" | "CANCELLED" | "FAILED" | "INTERRUPTED" | "REFUSED";
-
-export interface Attachment {
-  id: string;
-  messageId: string;
-  path: string;
-  name: string;
-  sha256: string;
-  size: number;
-  approvedAt: string;
-  /** Checked when the conversation loads: the file may have changed or been removed. */
-  status: "ok" | "changed" | "missing";
-}
-
-export interface ChatMessage {
-  id: string;
-  conversationId: string;
-  seq: number;
-  role: "user" | "assistant";
-  text: string;
-  state: MessageState;
-  stopReason: string | null;
-  error: string | null;
-  servedModel: string | null;
-  inputTokens: number | null;
-  outputTokens: number | null;
-  createdAt: string;
-  attachments: Attachment[];
-}
-
-export interface Conversation {
-  id: string;
-  workspaceId: string;
-  provider: "anthropicApi";
-  model: string;
-  title: string;
-  createdAt: string;
-  updatedAt: string;
-  /** Built-in agent profile id; null for conversations without one. */
-  profile: string | null;
-  customAgentName?: string | null;
-}
-
-/** A built-in agent profile. Its system prompt stays in the Rust core. */
-export interface Profile {
-  id: string;
-  name: string;
-  description: string;
-}
-
-export interface ConversationDetail {
-  conversation: Conversation;
-  messages: ChatMessage[];
-}
-
-/** The exact content that will be sent if the user approves it. */
-export interface AttachmentPreview {
+/** A text file shown in the Files viewer. */
+export interface TextPreview {
   path: string;
   name: string;
   size: number;
@@ -263,43 +225,20 @@ export interface AttachmentPreview {
   content: string;
 }
 
-export type TurnEvent =
-  | { kind: "started"; user: ChatMessage; assistant: ChatMessage }
-  | { kind: "text"; text: string }
-  | { kind: "done"; message: ChatMessage };
-
 export const isIpcError = (e: unknown): e is IpcError =>
   typeof e === "object" && e !== null && "code" in e && "message" in e;
 
 export const errorMessage = (e: unknown) => (isIpcError(e) ? e.message : String(e));
 
 /** Provider failures in plain language, each with one next step. */
-export function providerHint(message: string): string {
-  if (/\b401\b|authentication_error/.test(message))
-    return "Anthropic did not accept the API key. Check it in Settings, or create a new key in the Anthropic Console.";
-  if (/\b403\b|permission_error/.test(message))
-    return "This API key is not allowed to use this model. Check the key's workspace in the Anthropic Console.";
-  if (/\b429\b|rate_limit_error/.test(message))
-    return "Too many requests, or the account's limit was reached. Wait a minute, or check your plan and credit in the Anthropic Console.";
-  if (/\b529\b|overloaded_error|\b5\d\d\b|api_error/.test(message))
-    return "Anthropic is busy or having a problem right now. Try again in a minute.";
-  if (/network error/.test(message)) return "Could not reach Anthropic. Check your internet connection and try again.";
-  if (/ended before it was complete/.test(message)) return "The connection dropped before the reply finished. Send the message again.";
-  return `Anthropic returned an error: ${message}`;
-}
-
 /** Error text for people who do not use a terminal. */
 export function friendlyError(e: unknown): string {
   if (!isIpcError(e)) return String(e);
   switch (e.code) {
-    case "NO_API_KEY":
-      return "Add your Anthropic API key in Accounts to continue.";
     case "CREDENTIAL_STORE_UNAVAILABLE":
       return "Your computer's password store is not available, so the key cannot be saved or read. Unlock or set up the system keyring, then try again.";
     case "BUSY":
       return "A reply or session is still running. Wait for it, or press Stop.";
-    case "PROVIDER_ERROR":
-      return providerHint(e.message);
     default:
       return e.message;
   }
@@ -344,17 +283,8 @@ export type RemoteWatchEvent =
   | { kind: "stop"; ok: boolean; message: string | null };
 export type PairingCode = { code: string; expiresInSecs: number };
 
-export type LibraryKind = "agent" | "skill" | "plugin";
-export type LibraryItem = { id: string; name: string; content: string };
 
 export type AppRelease = { version: string; canInstall: boolean };
-
-export interface LocalApiUsage {
-  inputTokens: number | null;
-  outputTokens: number | null;
-  trackedReplies: number;
-  totalReplies: number;
-}
 
 export interface CodexUsage {
   lifetimeTokens: number | null;
@@ -370,16 +300,11 @@ export interface UsageSnapshot {
 }
 
 export const api = {
-  localApiUsage: () => invoke<LocalApiUsage>("local_api_usage"),
   codexUsage: (accountId: string) => invoke<void>("codex_usage", { accountId }),
   accountUsageSnapshots: () => invoke<UsageSnapshot[]>("account_usage_snapshots"),
   checkAppUpdate: () => invoke<AppRelease | null>("check_app_update"),
   openAppReleases: () => invoke<void>("open_app_releases"),
   installAppUpdate: (version: string) => invoke<void>("install_app_update", { version }),
-  listLibrary: (kind: LibraryKind) => invoke<LibraryItem[]>("list_library", { kind }),
-  saveLibrary: (kind: LibraryKind, id: string | null, name: string, content: string) =>
-    invoke<LibraryItem>("save_library", { kind, id, name, content }),
-  deleteLibrary: (kind: LibraryKind, id: string) => invoke<void>("delete_library", { kind, id }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
   createWorkspace: (name: string, rootPath: string | null) =>
     invoke<Workspace>("create_workspace", { input: { name, rootPath, category: null } }),
@@ -474,6 +399,8 @@ export const api = {
   sessionCwd: (id: string) => invoke<string>("session_cwd", { id }),
   /** Types `cd` into a shell pane; returns the folder (must exist). */
   sessionCd: (id: string, dir: string) => invoke<string>("session_cd", { id, dir }),
+  /** Folder names inside an absolute folder. */
+  listSubfolders: (dir: string) => invoke<string[]>("list_subfolders", { dir }),
   workspaceBranch: (workspaceId: string) => invoke<string | null>("workspace_branch", { workspaceId }),
   writeSessionInput: (id: string, data: string) => invoke<void>("write_session_input", { id, data }),
   resizeSession: (id: string, rows: number, cols: number) =>
@@ -481,6 +408,22 @@ export const api = {
   ackSessionOutput: (id: string, total: number) => invoke<void>("ack_session_output", { id, total }),
   stopSession: (id: string) => invoke<void>("stop_session", { id }),
   pickFolder: () => invoke<string | null>("pick_folder"),
+  chatList: () => invoke<CliChatSummary[]>("chat_list"),
+  chatGet: (id: string) => invoke<CliChat>("chat_get", { id }),
+  /** `folder` null: a private empty folder for this chat. */
+  chatCreate: (provider: ProviderKind, accountId: string | null, model: string, folder: string | null) =>
+    invoke<CliChat>("chat_create", { provider, accountId, model, folder }),
+  /** Resolves with the saved chat once the reply ends (also when it failed or was stopped). */
+  /** `attachments`: absolute file paths, copied into the chat's private folder. */
+  chatSend: (id: string, text: string, attachments: string[], onEvent: (e: CliChatEvent) => void) => {
+    const ch = new Channel<CliChatEvent>();
+    ch.onmessage = onEvent;
+    return invoke<CliChat>("chat_send", { id, text, attachments, onEvent: ch });
+  },
+  chatPickFiles: () => invoke<string[]>("chat_pick_files"),
+  chatPermission: (id: string, allow: boolean) => invoke<void>("chat_permission", { id, allow }),
+  chatStop: (id: string) => invoke<void>("chat_stop", { id }),
+  chatDelete: (id: string) => invoke<void>("chat_delete", { id }),
   // `sessionId`: inspect that pane's current folder instead of the workspace folder.
   /** Opens a workspace file (office, audio, video, HTML) in its default app, or reveals it in the file manager. */
   openExternally: (workspaceId: string, path: string, reveal: boolean, sessionId?: string) =>
@@ -505,27 +448,13 @@ export const api = {
   workspaceHasGit: (workspaceId: string, sessionId?: string) =>
     invoke<boolean>("workspace_has_git", { workspaceId, ...(sessionId ? { sessionId } : {}) }),
   previewWorkspaceAttachment: (workspaceId: string, path: string, sessionId?: string) =>
-    invoke<AttachmentPreview>("preview_workspace_attachment", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+    invoke<TextPreview>("preview_workspace_attachment", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   listWorkspaceChanges: (workspaceId: string, sessionId?: string) =>
     invoke<WorkspaceChange[] | null>("list_workspace_changes", { workspaceId, ...(sessionId ? { sessionId } : {}) }),
   workspaceChangeDiff: (workspaceId: string, path: string, sessionId?: string) =>
     invoke<string>("workspace_change_diff", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   listSessions: () => invoke<SessionRecord[]>("list_sessions"),
-  /** Write-only: no command returns the stored key. */
-  setApiKey: (key: string) => invoke<void>("set_api_key", { key }),
-  hasApiKey: () => invoke<boolean>("has_api_key"),
-  deleteApiKey: () => invoke<void>("delete_api_key"),
-  /** Checks the saved key without running the model (lists models). */
-  checkApiKey: () => invoke<void>("check_api_key"),
-  listProfiles: () => invoke<Profile[]>("list_profiles"),
-  /** Opens the native save dialog; resolves with the saved path, or null if cancelled. */
-  saveMarkdown: (conversationId: string, messageId: string | null) =>
-    invoke<string | null>("save_markdown", { conversationId, messageId }),
-  /** Deletes the conversation's records; documents and saved files stay. */
-  deleteConversation: (id: string) => invoke<void>("delete_conversation", { id }),
   dataFolder: () => invoke<string>("data_folder"),
-  /** Opens a folder picker; resolves with the new export folder, or null if cancelled. */
-  exportAllHistory: () => invoke<string | null>("export_all_history"),
   /** `confirm` must be the word DELETE. */
   deleteAllData: (confirm: string) => invoke<void>("delete_all_data", { confirm }),
   hostStatus: () => invoke<HostStatus>("host_status"),
@@ -554,25 +483,4 @@ export const api = {
   remoteUnwatch: () => invoke<void>("remote_unwatch"),
   /** Asks the Host to stop the watched session; the answer arrives as a `stop` event. */
   remoteStop: () => invoke<void>("remote_stop"),
-  listConversations: (workspaceId: string) => invoke<Conversation[]>("list_conversations", { workspaceId }),
-  createConversation: (workspaceId: string, profile: string | null) =>
-    invoke<Conversation>("create_conversation", { workspaceId, profile }),
-  getConversation: (id: string) => invoke<ConversationDetail>("get_conversation", { id }),
-  pickAttachment: () => invoke<string | null>("pick_attachment"),
-  previewAttachment: (path: string) => invoke<AttachmentPreview>("preview_attachment", { path }),
-  /** Approves the file again: its new content, or a file selected again at `path`. */
-  reapproveAttachment: (id: string, path: string, sha256: string) =>
-    invoke<void>("reapprove_attachment", { id, path, sha256 }),
-  /** Resolves with the final assistant message once the turn ends (complete, cancelled, failed or refused). */
-  sendMessage: (
-    conversationId: string,
-    text: string,
-    attachment: { path: string; sha256: string } | null,
-    onEvent: (e: TurnEvent) => void,
-  ) => {
-    const ch = new Channel<TurnEvent>();
-    ch.onmessage = onEvent;
-    return invoke<ChatMessage>("send_message", { turn: { conversationId, text, attachment }, onEvent: ch });
-  },
-  cancelTurn: (conversationId: string) => invoke<void>("cancel_turn", { conversationId }),
 };

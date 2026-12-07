@@ -96,8 +96,6 @@ beforeEach(() => {
     switch (cmd) {
       case "plugin:app|version":
         return "0.0.1";
-      case "local_api_usage":
-        return { inputTokens: 16, outputTokens: 4, trackedReplies: 1, totalReplies: 2 };
       case "account_usage_snapshots":
         return usageSnapshots;
       case "codex_usage": {
@@ -152,6 +150,8 @@ beforeEach(() => {
         return [{ path: "docs/note.md", status: " M" }];
       case "session_cwd":
         return "/repo/sub";
+      case "list_subfolders":
+        return ["src", "docs"];
       case "session_cd":
         return (args as { dir: string }).dir;
       case "start_shell":
@@ -281,6 +281,21 @@ beforeEach(() => {
         return { entries: [{ name: "src/", size: 0, compressedSize: 0, dir: true }, { name: "src/main.rs", size: 42, compressedSize: 30, dir: false }], total: 2 };
       case "open_file_preview":
         return `orkivo-preview://localhost/t0k3n/${(args as { path: string }).path}`;
+      case "chat_list":
+        return [];
+      case "chat_create":
+        return { id: "c1", provider: (args as { provider: string }).provider, accountId: (args as { accountId: string | null }).accountId, model: "", folder: "/data/chats/files/c1", title: "New chat", session: null, updatedAt: 1, messages: [] };
+      case "chat_get":
+        return { id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: "New chat", session: null, updatedAt: 1, messages: [] };
+      case "chat_pick_files":
+        return ["/home/u/notes.txt"];
+      case "chat_send": {
+        const { text, onEvent } = args as { text: string; onEvent: { onmessage: (e: unknown) => void } };
+        onEvent.onmessage({ kind: "step", step: { kind: "read", label: "Read notes.txt" } });
+        onEvent.onmessage({ kind: "text", text: "The **budget** is 120." });
+        return { id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: text, session: "s1", updatedAt: 2,
+          messages: [{ role: "user", text, steps: [], error: null }, { role: "assistant", text: "The **budget** is `120`.", steps: [{ kind: "read", label: "Read notes.txt" }], error: null }] };
+      }
       case "dbhub_list":
         return dbhubConnections;
       case "dbhub_export":
@@ -336,29 +351,6 @@ test.each([null, "simple"])("opens the developer workspace with any legacy mode 
   expect(screen.getByText("Remote sessions")).toBeVisible();
   await user.click(theme);
   expect(within(nav).getByRole("button", { name: "Switch to dark mode" })).toBeInTheDocument();
-});
-
-test("saving a key checks it without inference and reports the result in plain language", async () => {
-  render(<App />);
-  await openSettings("Accounts");
-  await userEvent.type(await screen.findByLabelText("Anthropic API key"), "sk-ant-test");
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText(/The key works/)).toBeInTheDocument();
-  expect(calls.map((c) => c.cmd)).toContain("check_api_key");
-  expect(calls.map((c) => c.cmd)).not.toContain("send_message");
-});
-
-test("API key is write-only: saved to the credential store, cleared from the form, never shown", async () => {
-  render(<App />);
-  await openSettings("Accounts");
-  const field = await screen.findByLabelText("Anthropic API key");
-  expect(field).toHaveAttribute("type", "password");
-  await userEvent.type(field, "sk-ant-test");
-  await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Key saved")).toBeInTheDocument();
-  expect(calls.find((c) => c.cmd === "set_api_key")?.args).toEqual({ key: "sk-ant-test" });
-  expect(field).toHaveValue("");
-  expect(document.body.textContent).not.toContain("sk-ant-test");
 });
 
 test("account setup shows found and missing providers without fake data", async () => {
@@ -418,7 +410,6 @@ test("Overview shows named usage without credentials and Usage preserves the ref
   const summary = screen.getByRole("region", { name: "Usage per account" });
   expect(await within(summary).findByText("work")).toBeVisible();
   expect(within(summary).getAllByText("Usage unavailable").length).toBeGreaterThanOrEqual(2);
-  expect(await within(summary).findByText("16 in · 4 out")).toBeVisible();
   expect(screen.queryByLabelText("Anthropic API key")).toBeNull();
   expect(calls.some((call) => call.cmd === "codex_usage")).toBe(false);
   await user.click(within(summary).getByRole("button", { name: "Refresh usage for cx" }));
@@ -580,6 +571,10 @@ test("a new terminal tab opens a plain shell; starting an agent keeps the shell 
   expect(within(crumbs).getByRole("button", { name: "sub" })).toBeDisabled(); // the current folder
   await user.click(within(crumbs).getByRole("button", { name: "repo" }));
   expect(calls).toContainEqual({ cmd: "session_cd", args: { id: "shell-1", dir: "/repo" } });
+  // Chevrons open the folders inside a part, Explorer style; a click goes there.
+  await user.click(within(crumbs).getByRole("button", { name: "Folders in /repo" }));
+  await user.click(within(await screen.findByRole("menu", { name: "Folders in /repo" })).getByRole("menuitem", { name: "src" }));
+  expect(calls).toContainEqual({ cmd: "session_cd", args: { id: "shell-1", dir: "/repo/src" } });
 
   await user.click(screen.getByRole("button", { name: "Start agent" }));
   const dialog = await screen.findByRole("dialog", { name: "Start session" });
@@ -1239,4 +1234,23 @@ test("plugins can be updated after approval, and share packages export and impor
   await user.click(go);
   await waitFor(() => expect(calls.filter((c) => c.cmd === "import_share_package")).toHaveLength(2));
   expect(calls).toContainEqual({ cmd: "import_share_package", args: { provider: "claudeCode", accountId: "a2", path: "/tmp/shared.zip", skills: ["tidy"], plugins: ["docs@market"], approveCode: true } });
+});
+
+test("Chats: Claude Code default login is preselected; the first message starts the chat; steps and approvals show", async () => {
+  localStorage.removeItem("orkivo.chats.open");
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Chats" }));
+  expect(await screen.findByRole("heading", { name: "What can I help you with?" })).toBeVisible();
+  expect(screen.getByRole("combobox", { name: "Account" })).toHaveDisplayValue("Claude Code · default login");
+  await user.click(screen.getByRole("button", { name: "Attach files" }));
+  expect(await screen.findByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt");
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "What is the budget?{Enter}");
+  expect(calls.find((c) => c.cmd === "chat_create")?.args).toMatchObject({ provider: "claudeCode", accountId: null, folder: null, model: "" });
+  await waitFor(() => expect(calls.find((c) => c.cmd === "chat_send")?.args).toMatchObject({ id: "c1", text: "What is the budget?", attachments: ["/home/u/notes.txt"] }));
+  const log = screen.getByRole("log", { name: "Messages" });
+  expect(await within(log).findByText("120")).toBeVisible();
+  expect(within(log).getByText("budget", { selector: "strong" })).toBeVisible();
+  expect(within(log).getByText("Used 1 action")).toBeVisible();
+  expect(await screen.findByRole("tab", { name: "What is the budget?" })).toBeVisible();
 });

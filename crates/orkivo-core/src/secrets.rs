@@ -1,10 +1,11 @@
-//! API key storage in the OS credential store (Secret Service, Keychain, Credential Manager).
+//! Secrets in the OS credential store (Secret Service, Keychain, Credential Manager).
 //! There is deliberately no file or environment fallback (docs/ARCHITECTURE.md).
 use crate::{Error, Result};
 use std::sync::Mutex;
 
 const SERVICE: &str = "dev.orkivo.desktop";
-const ACCOUNT: &str = "anthropic-api-key";
+/// Where the removed API-key chat kept its key; deleted once on upgrade (ADR 0020).
+pub const LEGACY_API_KEY: &str = "anthropic-api-key";
 /// The Host's TLS key and certificate (ADR 0009).
 pub const HOST_IDENTITY: &str = "host-tls-identity";
 const MAX_KEY: usize = 512;
@@ -13,12 +14,6 @@ pub trait SecretStore: Send + Sync {
     fn get(&self) -> Result<Option<String>>;
     fn set(&self, key: &str) -> Result<()>;
     fn delete(&self) -> Result<()>;
-}
-
-pub struct OsKeyring;
-
-fn entry() -> Result<keyring::Entry> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(store_err)
 }
 
 /// Another Orkivo secret in the OS credential store, by account name (`HOST_IDENTITY`).
@@ -64,27 +59,6 @@ fn store_err(e: keyring::Error) -> Error {
         _ => "the stored credential could not be used",
     };
     Error::CredentialStore(format!("OS credential store: {reason}"))
-}
-
-impl SecretStore for OsKeyring {
-    fn get(&self) -> Result<Option<String>> {
-        match entry()?.get_password() {
-            Ok(k) => Ok(Some(k)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(store_err(e)),
-        }
-    }
-
-    fn set(&self, key: &str) -> Result<()> {
-        entry()?.set_password(validate_key(key)?).map_err(store_err)
-    }
-
-    fn delete(&self) -> Result<()> {
-        match entry()?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(store_err(e)),
-        }
-    }
 }
 
 /// Shape check only: the provider decides whether the key is valid.

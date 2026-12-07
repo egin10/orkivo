@@ -1,6 +1,6 @@
 # ADR 0007: Structured chat via the Anthropic Messages API, OS credential store
 
-Status: Accepted for Phase 03 (pending human review) · Date: 2026-12-06
+Status: Superseded by [ADR 0020](0020-chats-through-provider-clis.md) · Date: 2026-12-06
 
 ## Context
 Phase 03 needs one official structured integration using an API key the pilot owns. The CSP allows only IPC, so network calls happen in Rust. Before this phase the tree had no HTTP/TLS client and no credential store. Codex app-server was evaluated and not adopted.

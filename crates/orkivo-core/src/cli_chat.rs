@@ -1,0 +1,976 @@
+//! Chats for non-developers: one provider CLI run per message, in its documented non-interactive
+//! mode (`claude -p --output-format stream-json`, `codex exec --json`), with the chosen account's
+//! login and the conversation continued by the provider's own session id (ADR 0020).
+//!
+//! Claude runs with `--permission-mode acceptEdits` and Bash disabled: it can read and edit files
+//! in the chat folder, search the web and use the account's MCP servers, but not run commands.
+//! Codex runs with `--sandbox workspace-write`. Each chat is a JSON file in Orkivo's data folder.
+
+use crate::chat_permission;
+use crate::inventory::cli_command;
+use crate::provider::ProviderKind;
+use crate::storage::{Store, validate_dir};
+use crate::{Error, Result};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+pub use tokio_util::sync::CancellationToken;
+
+static HELPER: OnceLock<String> = OnceLock::new();
+static PENDING: std::sync::LazyLock<Mutex<HashMap<String, oneshot::Sender<bool>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub const MAX_PROMPT: usize = 100 * 1024;
+const MAX_LINE: usize = 4 * 1024 * 1024;
+const MAX_REPLY: usize = 2 * 1024 * 1024;
+const MAX_STEPS: usize = 200;
+const TURN_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const TITLE_CHARS: usize = 60;
+const MAX_ATTACHMENTS: usize = 10;
+const MAX_ATTACHMENT: u64 = 25 * 1024 * 1024;
+
+/// Private folder of a chat: its default working folder and where attached files are copied.
+pub fn private_dir(dir: &Path, id: &str) -> PathBuf {
+    dir.join("files").join(id)
+}
+
+/// Copies attached files (absolute paths of regular files) into `target`; a taken name gets " (2)".
+fn copy_attachments(target: &Path, paths: &[String]) -> Result<Vec<PathBuf>> {
+    if paths.len() > MAX_ATTACHMENTS {
+        return Err(Error::InvalidInput(
+            "Attach at most 10 files at a time.".into(),
+        ));
+    }
+    std::fs::create_dir_all(target)?;
+    let mut out = Vec::new();
+    for p in paths {
+        let src = Path::new(p);
+        let bad = || Error::InvalidInput(format!("{p} is not a file that can be attached."));
+        if !src.is_absolute() {
+            return Err(bad());
+        }
+        let src = src.canonicalize().map_err(|_| bad())?;
+        let meta = std::fs::metadata(&src)?;
+        if !meta.is_file() {
+            return Err(bad());
+        }
+        if meta.len() > MAX_ATTACHMENT {
+            return Err(Error::InvalidInput(format!("{p} is larger than 25 MB.")));
+        }
+        let name = src
+            .file_name()
+            .ok_or_else(bad)?
+            .to_string_lossy()
+            .into_owned();
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+            _ => (name.clone(), String::new()),
+        };
+        let mut dest = target.join(&name);
+        let mut n = 2;
+        while dest.exists() {
+            dest = target.join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        std::fs::copy(&src, &dest)?;
+        out.push(dest);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Chat {
+    pub id: String,
+    pub provider: ProviderKind,
+    /// Named account, or None for the provider's default login.
+    pub account_id: Option<String>,
+    /// Empty: the provider's default model.
+    pub model: String,
+    /// Absolute folder the CLI runs in; the AI can read and edit files here.
+    pub folder: String,
+    pub title: String,
+    /// Provider session (Claude) or thread (Codex) id, set after the first reply.
+    pub session: Option<String>,
+    /// Milliseconds since the Unix epoch.
+    pub updated_at: u64,
+    pub messages: Vec<Message>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    /// "user" or "assistant".
+    pub role: String,
+    pub text: String,
+    /// What the AI did while answering, in plain words.
+    #[serde(default)]
+    pub steps: Vec<Step>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Names of files attached to a user message.
+    #[serde(default)]
+    pub attachments: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    /// read, edit, search, web, command or tool.
+    pub kind: String,
+    pub label: String,
+}
+
+/// Streamed to the UI while a reply is produced.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ChatEvent {
+    Text {
+        text: String,
+    },
+    Step {
+        step: Step,
+    },
+    /// The AI wants to do something that needs the user's OK; answer with `answer_permission`.
+    Permission {
+        id: String,
+        tool: String,
+        step: Step,
+        detail: String,
+    },
+}
+
+/// What one line of CLI output means.
+#[derive(Debug, PartialEq)]
+enum Parsed {
+    Session(String),
+    Text(String),
+    Step(Step),
+    /// Final reply text when no text was streamed.
+    Final(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSummary {
+    pub id: String,
+    pub title: String,
+    pub provider: ProviderKind,
+    pub account_id: Option<String>,
+    pub updated_at: u64,
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+fn check_id(id: &str) -> Result<&str> {
+    uuid::Uuid::parse_str(id)
+        .map(|_| id)
+        .map_err(|_| Error::InvalidInput("invalid chat id".into()))
+}
+
+/// A model alias or id the CLI gets as one argument.
+fn check_model(model: &str) -> Result<&str> {
+    let ok = model.len() <= 100
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._:[]/".contains(c))
+        && !model.starts_with('-');
+    ok.then_some(model)
+        .ok_or_else(|| Error::InvalidInput("invalid model name".into()))
+}
+
+fn chat_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.json"))
+}
+
+pub fn save(dir: &Path, chat: &Chat) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{}.json.tmp", chat.id));
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec(chat).map_err(|e| Error::Io(e.to_string()))?,
+    )?;
+    std::fs::rename(tmp, chat_path(dir, &chat.id))?;
+    Ok(())
+}
+
+pub fn get(dir: &Path, id: &str) -> Result<Chat> {
+    let bytes = std::fs::read(chat_path(dir, check_id(id)?)).map_err(|_| Error::NotFound)?;
+    serde_json::from_slice(&bytes).map_err(|e| Error::Io(e.to_string()))
+}
+
+/// Newest first.
+pub fn list(dir: &Path) -> Vec<ChatSummary> {
+    let mut out: Vec<ChatSummary> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_slice::<Chat>(&std::fs::read(e.path()).ok()?).ok())
+        .map(|c| ChatSummary {
+            id: c.id,
+            title: c.title,
+            provider: c.provider,
+            account_id: c.account_id,
+            updated_at: c.updated_at,
+        })
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+    out
+}
+
+/// Removes the chat record (files in its folder are left alone).
+pub fn delete(dir: &Path, id: &str) -> Result<()> {
+    match std::fs::remove_file(chat_path(dir, check_id(id)?)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// New chat. `folder` None makes a private empty folder under `files_dir`.
+pub fn create(
+    dir: &Path,
+    files_dir: &Path,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    model: &str,
+    folder: Option<&str>,
+) -> Result<Chat> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let folder = match folder.filter(|f| !f.is_empty()) {
+        Some(f) => validate_dir(f)?,
+        None => {
+            let f = files_dir.join(&id);
+            std::fs::create_dir_all(&f)?;
+            f.canonicalize()?
+        }
+    };
+    let chat = Chat {
+        id,
+        provider,
+        account_id,
+        model: check_model(model.trim())?.to_owned(),
+        folder: folder.to_string_lossy().into_owned(),
+        title: "New chat".into(),
+        session: None,
+        updated_at: now_ms(),
+        messages: vec![],
+    };
+    save(dir, &chat)?;
+    Ok(chat)
+}
+
+/// CLI arguments for one message; the prompt itself goes to stdin. `extra_dir` is another folder
+/// the AI may read (the chat's attachments when it works in a folder the user chose).
+/// `permission` is the approval helper's `--mcp-config`; without it Claude may edit files unasked.
+pub fn args(chat: &Chat, extra_dir: Option<&str>, permission: Option<&str>) -> Vec<String> {
+    let mut a: Vec<String> = match chat.provider {
+        ProviderKind::ClaudeCode => [
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--disallowedTools",
+            "Bash",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .chain(match permission {
+            Some(config) => vec![
+                "--permission-mode".into(),
+                "default".into(),
+                "--mcp-config".into(),
+                config.into(),
+                "--permission-prompt-tool".into(),
+                chat_permission::TOOL.into(),
+            ],
+            None => vec!["--permission-mode".into(), "acceptEdits".into()],
+        })
+        .collect(),
+        ProviderKind::Codex => [
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "workspace-write",
+            "-C",
+            &chat.folder,
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    };
+    if !chat.model.is_empty() {
+        a.extend(["--model".into(), chat.model.clone()]);
+    }
+    if let Some(d) = extra_dir {
+        a.extend(["--add-dir".into(), d.into()]);
+    }
+    match (chat.provider, &chat.session) {
+        (ProviderKind::ClaudeCode, Some(s)) => a.extend(["--resume".into(), s.clone()]),
+        (ProviderKind::Codex, Some(s)) => a.extend(["resume".into(), s.clone(), "-".into()]),
+        (ProviderKind::Codex, None) => a.push("-".into()),
+        _ => {}
+    }
+    a
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn step(kind: &str, label: impl Into<String>) -> Parsed {
+    let label: String = label.into().chars().take(200).collect();
+    Parsed::Step(Step {
+        kind: kind.into(),
+        label,
+    })
+}
+
+/// Plain-language description of a Claude Code tool call.
+fn claude_tool(name: &str, input: &Value) -> Parsed {
+    let s = |k: &str| input.get(k).and_then(Value::as_str).unwrap_or_default();
+    match name {
+        "Read" => step("read", format!("Read {}", file_name(s("file_path")))),
+        "Write" => step("edit", format!("Wrote {}", file_name(s("file_path")))),
+        "Edit" | "MultiEdit" | "NotebookEdit" => step(
+            "edit",
+            format!(
+                "Edited {}",
+                file_name(if s("file_path").is_empty() {
+                    s("notebook_path")
+                } else {
+                    s("file_path")
+                })
+            ),
+        ),
+        "Glob" | "Grep" | "LS" => step(
+            "search",
+            format!("Searched files for {}", s("pattern"))
+                .trim()
+                .to_owned(),
+        ),
+        "WebSearch" => step("web", format!("Searched the web: {}", s("query"))),
+        "WebFetch" => step("web", format!("Opened {}", s("url"))),
+        "Bash" => step("command", format!("Ran {}", s("command"))),
+        other => match other.strip_prefix("mcp__") {
+            Some(rest) => {
+                let (server, tool) = rest.split_once("__").unwrap_or((rest, ""));
+                step("tool", format!("Used {tool} ({server})"))
+            }
+            None => step("tool", format!("Used {other}")),
+        },
+    }
+}
+
+fn parse_claude(v: &Value) -> Vec<Parsed> {
+    let str_at = |p: &str| v.pointer(p).and_then(Value::as_str);
+    match str_at("/type") {
+        Some("system") if str_at("/subtype") == Some("init") => str_at("/session_id")
+            .map(|s| vec![Parsed::Session(s.into())])
+            .unwrap_or_default(),
+        Some("stream_event")
+            if str_at("/event/type") == Some("content_block_delta")
+                && str_at("/event/delta/type") == Some("text_delta") =>
+        {
+            str_at("/event/delta/text")
+                .map(|t| vec![Parsed::Text(t.into())])
+                .unwrap_or_default()
+        }
+        // Only the main conversation: a subagent's own tool calls are left out.
+        Some("assistant") if v.get("parent_tool_use_id").is_none_or(Value::is_null) => v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .map(|b| {
+                claude_tool(
+                    b.get("name").and_then(Value::as_str).unwrap_or("tool"),
+                    b.get("input").unwrap_or(&Value::Null),
+                )
+            })
+            .collect(),
+        Some("result") => {
+            let mut out: Vec<Parsed> = str_at("/session_id")
+                .map(|s| Parsed::Session(s.into()))
+                .into_iter()
+                .collect();
+            let failed = v.get("is_error").and_then(Value::as_bool) == Some(true)
+                || str_at("/subtype").is_some_and(|s| s != "success");
+            if failed {
+                let why = str_at("/result").map(str::to_owned).unwrap_or_else(|| {
+                    v.get("errors")
+                        .and_then(Value::as_array)
+                        .map(|e| {
+                            e.iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join("; ")
+                        })
+                        .unwrap_or_else(|| "The reply failed.".into())
+                });
+                out.push(Parsed::Failed(why));
+            } else if let Some(text) = str_at("/result") {
+                out.push(Parsed::Final(text.into()));
+            }
+            out
+        }
+        _ => vec![],
+    }
+}
+
+fn parse_codex(v: &Value) -> Vec<Parsed> {
+    let str_at = |p: &str| v.pointer(p).and_then(Value::as_str);
+    match str_at("/type") {
+        Some("thread.started") => str_at("/thread_id")
+            .map(|s| vec![Parsed::Session(s.into())])
+            .unwrap_or_default(),
+        Some("item.completed") if str_at("/item/type") == Some("agent_message") => {
+            str_at("/item/text")
+                .map(|t| vec![Parsed::Text(format!("{t}\n\n"))])
+                .unwrap_or_default()
+        }
+        Some("item.started") => match str_at("/item/type") {
+            Some("command_execution") => vec![step(
+                "command",
+                format!("Ran {}", str_at("/item/command").unwrap_or_default()),
+            )],
+            Some("web_search") => vec![step(
+                "web",
+                format!(
+                    "Searched the web: {}",
+                    str_at("/item/query").unwrap_or_default()
+                ),
+            )],
+            Some("mcp_tool_call") => vec![step(
+                "tool",
+                format!(
+                    "Used {} ({})",
+                    str_at("/item/tool").unwrap_or_default(),
+                    str_at("/item/server").unwrap_or_default()
+                ),
+            )],
+            _ => vec![],
+        },
+        Some("item.completed") if str_at("/item/type") == Some("file_change") => v
+            .pointer("/item/changes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c.get("path").and_then(Value::as_str))
+            .map(|p| step("edit", format!("Edited {}", file_name(p))))
+            .collect(),
+        Some("turn.failed") => vec![Parsed::Failed(
+            str_at("/error/message")
+                .unwrap_or("The reply failed.")
+                .into(),
+        )],
+        Some("error") => vec![Parsed::Failed(
+            str_at("/message").unwrap_or("The reply failed.").into(),
+        )],
+        _ => vec![],
+    }
+}
+
+fn parse(kind: ProviderKind, line: &str) -> Vec<Parsed> {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return vec![];
+    };
+    match kind {
+        ProviderKind::ClaudeCode => parse_claude(&v),
+        ProviderKind::Codex => parse_codex(&v),
+    }
+}
+
+fn title_from(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("Chat");
+    let mut t: String = line.trim().chars().take(TITLE_CHARS).collect();
+    if line.trim().chars().count() > TITLE_CHARS {
+        t.push('…');
+    }
+    t
+}
+
+/// Sends one message and streams the reply. The chat (with both messages) is saved before
+/// returning, also when the reply failed or was stopped.
+#[allow(clippy::too_many_arguments)] // one turn's inputs; grouping them adds nothing.
+pub async fn send(
+    store: &Store,
+    dir: &Path,
+    id: &str,
+    home: Option<&str>,
+    text: &str,
+    attachments: &[String],
+    cancel: &CancellationToken,
+    mut emit: impl FnMut(ChatEvent),
+) -> Result<Chat> {
+    let text = text.trim();
+    if (text.is_empty() && attachments.is_empty()) || text.len() > MAX_PROMPT {
+        return Err(Error::InvalidInput(
+            "Write a message (at most 100 KB).".into(),
+        ));
+    }
+    let mut chat = get(dir, id)?;
+    validate_dir(&chat.folder)?;
+    let private = private_dir(dir, &chat.id);
+    let copied = copy_attachments(&private, attachments)?;
+    let names: Vec<String> = copied
+        .iter()
+        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    let mut prompt = if text.is_empty() {
+        "Please look at the attached files.".to_owned()
+    } else {
+        text.to_owned()
+    };
+    if !copied.is_empty() {
+        prompt.push_str("\n\nAttached files:");
+        for p in &copied {
+            prompt.push_str(&format!("\n- {}", p.to_string_lossy()));
+        }
+    }
+    if chat.messages.is_empty() {
+        chat.title = title_from(if text.is_empty() { &names[0] } else { text });
+    }
+    chat.messages.push(Message {
+        role: "user".into(),
+        text: text.into(),
+        attachments: names,
+        ..Default::default()
+    });
+    let mut reply = Message {
+        role: "assistant".into(),
+        ..Default::default()
+    };
+    let private = private.to_string_lossy().into_owned();
+    let extra = (private != chat.folder && Path::new(&private).is_dir()).then_some(private);
+    let outcome = run(
+        store,
+        &mut chat,
+        home,
+        &prompt,
+        extra.as_deref(),
+        cancel,
+        &mut reply,
+        &mut emit,
+    )
+    .await;
+    if let Err(e) = outcome {
+        reply.error = Some(e.to_string());
+    }
+    chat.messages.push(reply);
+    chat.updated_at = now_ms();
+    save(dir, &chat)?;
+    Ok(chat)
+}
+
+#[allow(clippy::too_many_arguments)] // one turn's inputs; grouping them adds nothing.
+async fn run(
+    store: &Store,
+    chat: &mut Chat,
+    home: Option<&str>,
+    text: &str,
+    extra_dir: Option<&str>,
+    cancel: &CancellationToken,
+    reply: &mut Message,
+    emit: &mut impl FnMut(ChatEvent),
+) -> Result<()> {
+    // Claude asks the user through Orkivo's approval helper when it is available.
+    let (perm_tx, mut perm_rx) = mpsc::channel::<(String, Value, oneshot::Sender<bool>)>(8);
+    let mut listener_task = None;
+    let mut permission = None;
+    if chat.provider == ProviderKind::ClaudeCode
+        && let Some(exe) = HELPER.get()
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let addr = listener.local_addr()?.to_string();
+        let token = uuid::Uuid::new_v4().to_string();
+        permission = Some(chat_permission::mcp_config(exe, &addr, &token));
+        listener_task = Some(tokio::spawn(serve_permissions(listener, token, perm_tx)));
+    }
+    let mut cmd = cli_command(store, chat.provider, home).await?;
+    cmd.args(args(chat, extra_dir, permission.as_deref()))
+        .current_dir(&chat.folder)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| Error::Io(format!("cannot run {}: {e}", chat.provider.executable())))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let prompt = text.to_owned();
+    // Written concurrently so a CLI that streams before reading all input cannot deadlock.
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(prompt.as_bytes()).await;
+    });
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let errors = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut buf).await;
+        // Drain the rest so the CLI never blocks on a full pipe.
+        let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    // Lines arrive over a channel so waiting for them can be combined with approval requests.
+    let (line_tx, mut line_rx) = mpsc::channel::<String>(64);
+    let mut stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let reader = tokio::spawn(async move {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match (&mut stdout)
+                .take(MAX_LINE as u64)
+                .read_line(&mut line)
+                .await
+            {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if line_tx.send(line.clone()).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let (mut failed, mut final_text) = (None, None);
+    let mut waiting: Vec<String> = Vec::new();
+    let read = async {
+        loop {
+            tokio::select! {
+                line = line_rx.recv() => {
+                    let Some(line) = line else { break };
+                    for p in parse(chat.provider, &line) {
+                        match p {
+                            Parsed::Session(s) => chat.session = Some(s),
+                            Parsed::Text(t) if reply.text.len() < MAX_REPLY => {
+                                reply.text.push_str(&t);
+                                emit(ChatEvent::Text { text: t });
+                            }
+                            Parsed::Step(s) if reply.steps.len() < MAX_STEPS => {
+                                reply.steps.push(s.clone());
+                                emit(ChatEvent::Step { step: s });
+                            }
+                            Parsed::Final(t) => final_text = Some(t),
+                            Parsed::Failed(why) => failed = Some(why),
+                            _ => {}
+                        }
+                    }
+                }
+                Some((tool, input, answer)) = perm_rx.recv() => {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    let Parsed::Step(step) = claude_tool(&tool, &input) else { continue };
+                    let detail: String = serde_json::to_string_pretty(&input)
+                        .unwrap_or_default()
+                        .chars()
+                        .take(4000)
+                        .collect();
+                    PENDING.lock().unwrap().insert(id.clone(), answer);
+                    waiting.push(id.clone());
+                    emit(ChatEvent::Permission { id, tool, step, detail });
+                }
+            }
+        }
+        child.wait().await
+    };
+    let outcome = tokio::select! {
+        status = tokio::time::timeout(TURN_TIMEOUT, read) => Some(status),
+        () = cancel.cancelled() => None,
+    };
+    // Unanswered requests are denied when their senders drop.
+    {
+        let mut pending = PENDING.lock().unwrap();
+        for id in &waiting {
+            pending.remove(id);
+        }
+    }
+    if let Some(task) = listener_task {
+        task.abort();
+    }
+    reader.abort();
+    writer.abort();
+    let Some(status) = outcome else {
+        let _ = child.kill().await;
+        return Err(Error::Io("Stopped.".into()));
+    };
+    let status = status.map_err(|_| {
+        Error::Io("The reply took longer than 30 minutes and was stopped.".into())
+    })??;
+    let stderr = errors.await.unwrap_or_default();
+    if reply.text.trim().is_empty()
+        && let Some(t) = final_text
+    {
+        reply.text = t.chars().take(MAX_REPLY).collect();
+        emit(ChatEvent::Text {
+            text: reply.text.clone(),
+        });
+    }
+    if let Some(why) = failed {
+        return Err(Error::Io(why.chars().take(2000).collect()));
+    }
+    if !status.success() && reply.text.trim().is_empty() {
+        let why: String = stderr
+            .trim()
+            .chars()
+            .rev()
+            .take(2000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return Err(Error::Io(if why.is_empty() {
+            format!("{} exited with {status}", chat.provider.executable())
+        } else {
+            why
+        }));
+    }
+    Ok(())
+}
+
+/// Accepts the approval helper's requests for one turn: `{token, tool, input}` in, `allow`/`deny` out.
+async fn serve_permissions(
+    listener: tokio::net::TcpListener,
+    token: String,
+    requests: mpsc::Sender<(String, Value, oneshot::Sender<bool>)>,
+) {
+    while let Ok((stream, _)) = listener.accept().await {
+        let (token, requests) = (token.clone(), requests.clone());
+        tokio::spawn(async move {
+            let (read, mut write) = stream.into_split();
+            let mut line = String::new();
+            if BufReader::new(read)
+                .take(MAX_LINE as u64)
+                .read_line(&mut line)
+                .await
+                .is_err()
+            {
+                return;
+            }
+            let Ok(req) = serde_json::from_str::<Value>(&line) else {
+                return;
+            };
+            let allow = if req.get("token").and_then(Value::as_str) == Some(token.as_str()) {
+                let (tx, rx) = oneshot::channel();
+                let tool = req
+                    .get("tool")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_owned();
+                let input = req.get("input").cloned().unwrap_or(Value::Null);
+                requests.send((tool, input, tx)).await.is_ok() && rx.await.unwrap_or(false)
+            } else {
+                false
+            };
+            let _ = write
+                .write_all(if allow { b"allow\n" } else { b"deny\n" })
+                .await;
+        });
+    }
+}
+
+/// Answers an approval request shown in a chat.
+pub fn answer_permission(id: &str, allow: bool) -> Result<()> {
+    let tx = PENDING.lock().unwrap().remove(id).ok_or(Error::NotFound)?;
+    let _ = tx.send(allow);
+    Ok(())
+}
+
+/// Orkivo's own executable, run in `chat_permission::MCP_ARG` helper mode.
+pub fn configure_permission_helper(exe: &Path) {
+    let _ = HELPER.set(exe.to_string_lossy().into_owned());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chat(provider: ProviderKind, session: Option<&str>, model: &str) -> Chat {
+        Chat {
+            id: uuid::Uuid::new_v4().to_string(),
+            provider,
+            account_id: None,
+            model: model.into(),
+            folder: "/data/chat".into(),
+            title: "t".into(),
+            session: session.map(Into::into),
+            updated_at: 0,
+            messages: vec![],
+        }
+    }
+
+    #[test]
+    fn args_resume_and_keep_the_prompt_off_the_command_line() {
+        let claude = args(
+            &chat(ProviderKind::ClaudeCode, Some("s1"), "haiku"),
+            None,
+            None,
+        );
+        assert!(
+            claude
+                .windows(2)
+                .any(|w| w == ["--disallowedTools", "Bash"])
+        );
+        assert!(
+            claude
+                .windows(2)
+                .any(|w| w == ["--permission-mode", "acceptEdits"])
+        );
+        assert!(claude.ends_with(&[
+            "--model".into(),
+            "haiku".into(),
+            "--resume".into(),
+            "s1".into()
+        ]));
+        let first = args(
+            &chat(ProviderKind::Codex, None, ""),
+            Some("/data/att"),
+            None,
+        );
+        assert!(first.windows(2).any(|w| w == ["--add-dir", "/data/att"]));
+        assert!(
+            first
+                .windows(2)
+                .any(|w| w == ["--sandbox", "workspace-write"])
+        );
+        assert_eq!(first.last().unwrap(), "-");
+        let next = args(&chat(ProviderKind::Codex, Some("t1"), ""), None, None);
+        let asks = args(&chat(ProviderKind::ClaudeCode, None, ""), None, Some("{}"));
+        assert!(
+            asks.windows(2)
+                .any(|w| w == ["--permission-prompt-tool", chat_permission::TOOL])
+        );
+        assert!(
+            asks.windows(2)
+                .any(|w| w == ["--permission-mode", "default"])
+        );
+        assert!(next.ends_with(&["resume".into(), "t1".into(), "-".into()]));
+        assert!(check_model("--dangerous").is_err());
+        assert!(check_model("claude-opus-5-5[1m]").is_ok());
+    }
+
+    #[test]
+    fn claude_stream_json_is_parsed() {
+        let lines = [
+            r#"{"type":"system","subtype":"init","session_id":"s1","cwd":"/x"}"#,
+            r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hel"}}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","name":"Read","input":{"file_path":"/x/notes.txt"}},{"type":"tool_use","name":"mcp__dbhub__execute_sql","input":{}}]}}"#,
+            r#"{"type":"assistant","parent_tool_use_id":"t9","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false,"result":"hello","session_id":"s1"}"#,
+            r#"{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["too many turns"],"session_id":"s1"}"#,
+            "not json",
+        ];
+        let got: Vec<Parsed> = lines
+            .iter()
+            .flat_map(|l| parse(ProviderKind::ClaudeCode, l))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                Parsed::Session("s1".into()),
+                Parsed::Text("hel".into()),
+                Parsed::Step(Step {
+                    kind: "read".into(),
+                    label: "Read notes.txt".into()
+                }),
+                Parsed::Step(Step {
+                    kind: "tool".into(),
+                    label: "Used execute_sql (dbhub)".into()
+                }),
+                Parsed::Session("s1".into()),
+                Parsed::Final("hello".into()),
+                Parsed::Session("s1".into()),
+                Parsed::Failed("too many turns".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn codex_json_is_parsed() {
+        let lines = [
+            r#"{"type":"thread.started","thread_id":"t1"}"#,
+            r#"{"type":"item.started","item":{"id":"i1","type":"command_execution","command":"cat notes.txt","status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"i2","type":"agent_message","text":"120"}}"#,
+            r#"{"type":"item.completed","item":{"id":"i3","type":"file_change","changes":[{"path":"/x/a.md","kind":"update"}]}}"#,
+            r#"{"type":"turn.failed","error":{"message":"usage limit"}}"#,
+        ];
+        let got: Vec<Parsed> = lines
+            .iter()
+            .flat_map(|l| parse(ProviderKind::Codex, l))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                Parsed::Session("t1".into()),
+                Parsed::Step(Step {
+                    kind: "command".into(),
+                    label: "Ran cat notes.txt".into()
+                }),
+                Parsed::Text("120\n\n".into()),
+                Parsed::Step(Step {
+                    kind: "edit".into(),
+                    label: "Edited a.md".into()
+                }),
+                Parsed::Failed("usage limit".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn attachments_are_copied_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("report.pdf");
+        std::fs::write(&src, "x").unwrap();
+        let target = dir.path().join("att");
+        let src = src.to_string_lossy().into_owned();
+        let got = copy_attachments(&target, &[src.clone(), src.clone()]).unwrap();
+        let names: Vec<_> = got
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["report.pdf", "report (2).pdf"]);
+        assert!(copy_attachments(&target, &["relative.txt".into()]).is_err());
+        assert!(copy_attachments(&target, &[dir.path().to_string_lossy().into_owned()]).is_err());
+    }
+
+    #[test]
+    fn chats_are_saved_listed_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = dir.path().join("files");
+        let c = create(dir.path(), &files, ProviderKind::Codex, None, "", None).unwrap();
+        assert!(Path::new(&c.folder).is_dir());
+        assert_eq!(get(dir.path(), &c.id).unwrap(), c);
+        assert_eq!(list(dir.path())[0].id, c.id);
+        assert!(get(dir.path(), "../x").is_err());
+        assert!(
+            create(
+                dir.path(),
+                &files,
+                ProviderKind::Codex,
+                None,
+                "",
+                Some("relative")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            title_from("\n  Plan my trip to Bali\nmore"),
+            "Plan my trip to Bali"
+        );
+        delete(dir.path(), &c.id).unwrap();
+        assert!(list(dir.path()).is_empty());
+    }
+}

@@ -3,17 +3,10 @@
 mod updates;
 
 use orkivo_core::accounts::{self, Account};
-use orkivo_core::anthropic;
-use orkivo_core::chat::{
-    self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
-    Profile, TurnEvent, Turns,
-};
-use orkivo_core::dbhub;
 use orkivo_core::host::{self, Host, HostIdentity, PairingCode, RemoteEvent, RemoteSession};
 use orkivo_core::inventory;
-use orkivo_core::library::{LibraryItem, LibraryKind};
 use orkivo_core::provider::{self, ProviderKind, ProviderStatus, verify_executable};
-use orkivo_core::secrets::{HOST_IDENTITY, OsKeyring, OsSecret, SecretStore};
+use orkivo_core::secrets::{HOST_IDENTITY, OsSecret, SecretStore};
 use orkivo_core::session::{Limits, SessionEvent, Sink, Supervisor};
 use orkivo_core::storage::{
     AuditEntry, ConnectionProfile, HostDevice, NewWorkspace, RemoteHost, SessionRecord, Store,
@@ -21,6 +14,7 @@ use orkivo_core::storage::{
 };
 use orkivo_core::usage;
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
+use orkivo_core::{cli_chat, dbhub};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -45,7 +39,6 @@ impl From<orkivo_core::Error> for IpcError {
 type R<T> = Result<T, IpcError>;
 type Sup = Arc<Supervisor>;
 type Secrets = Arc<dyn SecretStore>;
-type Api = Arc<anthropic::Client>;
 /// The Host's TLS identity in the OS credential store (ADR 0009).
 struct HostSecrets(Arc<dyn SecretStore>);
 /// The running Host, if the user turned it on. Off at every app start.
@@ -1064,6 +1057,154 @@ fn session_cwd(sup: State<'_, Sup>, id: String) -> R<String> {
     Ok(sup.cwd(&id)?)
 }
 
+/// Chats (ADR 0020): records in `<app data>/chats`, private chat folders in `<app data>/chats/files`.
+fn chats_dir<Rt: tauri::Runtime>(
+    app: &tauri::AppHandle<Rt>,
+) -> Result<std::path::PathBuf, orkivo_core::Error> {
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| orkivo_core::Error::Io(e.to_string()))?
+        .join("chats"))
+}
+
+/// Replies in progress, by chat id; Stop cancels one.
+#[derive(Default)]
+pub(crate) struct ChatRuns(
+    std::sync::Mutex<std::collections::HashMap<String, cli_chat::CancellationToken>>,
+);
+
+impl ChatRuns {
+    pub(crate) fn is_idle(&self) -> bool {
+        self.0.lock().unwrap().is_empty()
+    }
+    fn cancel_all(&self) {
+        self.0.lock().unwrap().values().for_each(|c| c.cancel());
+    }
+}
+
+#[tauri::command]
+fn chat_list<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>) -> R<Vec<cli_chat::ChatSummary>> {
+    Ok(cli_chat::list(&chats_dir(&app)?))
+}
+
+#[tauri::command]
+fn chat_get<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>, id: String) -> R<cli_chat::Chat> {
+    Ok(cli_chat::get(&chats_dir(&app)?, &id)?)
+}
+
+/// New chat for an account; `folder` null gives it a private empty folder.
+#[tauri::command]
+async fn chat_create<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    model: String,
+    folder: Option<String>,
+) -> R<cli_chat::Chat> {
+    account_home(&store, provider, account_id.clone()).await?;
+    let dir = chats_dir(&app)?;
+    Ok(cli_chat::create(
+        &dir,
+        &dir.join("files"),
+        provider,
+        account_id,
+        &model,
+        folder.as_deref(),
+    )?)
+}
+
+/// Sends a message; the reply streams over `on_event` and the saved chat is returned.
+#[tauri::command]
+async fn chat_send<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    runs: State<'_, ChatRuns>,
+    id: String,
+    text: String,
+    attachments: Vec<String>,
+    on_event: Channel<InvokeResponseBody>,
+) -> R<cli_chat::Chat> {
+    let dir = chats_dir(&app)?;
+    let chat = cli_chat::get(&dir, &id)?;
+    let home = account_home(&store, chat.provider, chat.account_id.clone()).await?;
+    let cancel = cli_chat::CancellationToken::new();
+    {
+        let mut map = runs.0.lock().unwrap();
+        if map.contains_key(&id) {
+            return Err(
+                orkivo_core::Error::InvalidInput("This chat is still answering.".into()).into(),
+            );
+        }
+        map.insert(id.clone(), cancel.clone());
+    }
+    let result = cli_chat::send(
+        &store,
+        &dir,
+        &id,
+        home.as_deref(),
+        &text,
+        &attachments,
+        &cancel,
+        |ev| {
+            let _ = on_event.send(json(ev));
+        },
+    )
+    .await;
+    runs.0.lock().unwrap().remove(&id);
+    Ok(result?)
+}
+
+/// File picker for chat attachments (the 📎 button); returns absolute paths.
+#[tauri::command]
+async fn chat_pick_files() -> Vec<String> {
+    rfd::AsyncFileDialog::new()
+        .set_title("Attach files")
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|f| f.path().to_string_lossy().into_owned())
+        .collect()
+}
+
+/// The user's Allow / Deny for an action a chat reply asked about.
+#[tauri::command]
+fn chat_permission(id: String, allow: bool) -> R<()> {
+    Ok(cli_chat::answer_permission(&id, allow)?)
+}
+
+#[tauri::command]
+fn chat_stop(runs: State<'_, ChatRuns>, id: String) {
+    if let Some(c) = runs.0.lock().unwrap().get(&id) {
+        c.cancel();
+    }
+}
+
+/// Deletes the chat record; files in its folder stay.
+#[tauri::command]
+fn chat_delete<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    runs: State<'_, ChatRuns>,
+    id: String,
+) -> R<()> {
+    if runs.0.lock().unwrap().contains_key(&id) {
+        return Err(orkivo_core::Error::InvalidInput("Stop the reply first.".into()).into());
+    }
+    Ok(cli_chat::delete(&chats_dir(&app)?, &id)?)
+}
+
+/// Folders inside an absolute folder, for the path bar's folder menus (names only, read-only).
+#[tauri::command]
+async fn list_subfolders(dir: String) -> R<Vec<String>> {
+    Ok(
+        tauri::async_runtime::spawn_blocking(move || workspace_inspector::subfolders(&dir))
+            .await
+            .map_err(|_| orkivo_core::Error::Io("listing task failed".into()))??,
+    )
+}
+
 /// Changes a shell pane to `dir` (path bar navigation); returns the folder.
 #[tauri::command]
 fn session_cd(sup: State<'_, Sup>, id: String, dir: String) -> R<String> {
@@ -1132,38 +1273,11 @@ async fn secrets_call<T: Send + 'static>(
         .map_err(Into::into)
 }
 
-/// Write-only: no command returns the key.
-#[tauri::command]
-async fn set_api_key(secrets: State<'_, Secrets>, key: String) -> R<()> {
-    secrets_call(&secrets, move |s| s.set(&key)).await
-}
-
-#[tauri::command]
-async fn has_api_key(secrets: State<'_, Secrets>) -> R<bool> {
-    secrets_call(&secrets, |s| s.get().map(|k| k.is_some())).await
-}
-
-#[tauri::command]
-async fn delete_api_key(secrets: State<'_, Secrets>) -> R<()> {
-    secrets_call(&secrets, |s| s.delete()).await
-}
-
-/// Checks the stored key with a request that runs no inference (`GET /v1/models`).
-#[tauri::command]
-async fn check_api_key(api: State<'_, Api>, secrets: State<'_, Secrets>) -> R<()> {
-    let key = secrets_call(&secrets, |s| s.get())
-        .await?
-        .ok_or(orkivo_core::Error::NoApiKey)?;
-    Ok(api.check_key(&key).await?)
-}
-
-/// Models a provider login can use, from the provider itself: Codex app-server `model/list`
-/// per account, Claude via the Anthropic Models API with the saved key (Claude Code has no list command).
+/// Models a provider login can use: Codex app-server `model/list` per account; Claude Code's
+/// documented model aliases (it has no list command).
 #[tauri::command]
 async fn list_models(
     store: State<'_, Store>,
-    api: State<'_, Api>,
-    secrets: State<'_, Secrets>,
     provider: ProviderKind,
     account_id: Option<String>,
 ) -> R<Vec<orkivo_core::usage::ModelInfo>> {
@@ -1171,114 +1285,8 @@ async fn list_models(
         ProviderKind::Codex => {
             Ok(orkivo_core::usage::codex_models(&store, account_id.as_deref()).await?)
         }
-        ProviderKind::ClaudeCode => {
-            let key = secrets_call(&secrets, |s| s.get())
-                .await?
-                .ok_or(orkivo_core::Error::NoApiKey)?;
-            Ok(api.list_models(&key).await?)
-        }
+        ProviderKind::ClaudeCode => Ok(orkivo_core::usage::claude_models()),
     }
-}
-
-#[tauri::command]
-fn list_profiles() -> Vec<Profile> {
-    PROFILES.to_vec()
-}
-
-#[tauri::command]
-async fn list_conversations(store: State<'_, Store>, workspace_id: String) -> R<Vec<Conversation>> {
-    Ok(store.list_conversations(&workspace_id).await?)
-}
-
-#[tauri::command]
-async fn create_conversation(
-    store: State<'_, Store>,
-    workspace_id: String,
-    profile: Option<String>,
-) -> R<Conversation> {
-    Ok(store
-        .create_conversation(&workspace_id, profile.as_deref())
-        .await?)
-}
-
-#[tauri::command]
-async fn get_conversation(store: State<'_, Store>, id: String) -> R<ConversationDetail> {
-    Ok(store.get_conversation(&id).await?)
-}
-
-#[tauri::command]
-async fn pick_attachment() -> Option<String> {
-    rfd::AsyncFileDialog::new()
-        .set_title("Choose a text document to attach")
-        .add_filter("Text", &["txt", "md", "markdown", "csv", "json", "log"])
-        .add_filter("All files", &["*"])
-        .pick_file()
-        .await
-        .map(|f| f.path().to_string_lossy().into_owned())
-}
-
-#[tauri::command]
-async fn preview_attachment(path: String) -> R<AttachmentPreview> {
-    tauri::async_runtime::spawn_blocking(move || chat::preview_attachment(&path))
-        .await
-        .map_err(|_| orkivo_core::Error::Io("preview task failed".into()))?
-        .map_err(Into::into)
-}
-
-#[tauri::command]
-async fn reapprove_attachment(
-    store: State<'_, Store>,
-    id: String,
-    path: String,
-    sha256: String,
-) -> R<()> {
-    Ok(store.reapprove_attachment(&id, &path, &sha256).await?)
-}
-
-/// Saves a conversation (or one reply) as Markdown. The path comes from the native save
-/// dialog, which also confirms overwrites; the webview never supplies a path. Returns the
-/// saved path, or `None` if the user cancelled.
-#[tauri::command]
-async fn save_markdown(
-    store: State<'_, Store>,
-    conversation_id: String,
-    message_id: Option<String>,
-) -> R<Option<String>> {
-    let detail = store.get_conversation(&conversation_id).await?;
-    let text = chat::to_markdown(&detail, message_id.as_deref())?;
-    let stem = chat::file_stem(&detail.conversation.title);
-    let Some(file) = rfd::AsyncFileDialog::new()
-        .set_title("Save as Markdown")
-        .set_file_name(format!("{stem}.md"))
-        .add_filter("Markdown", &["md"])
-        .save_file()
-        .await
-    else {
-        return Ok(None);
-    };
-    let path = file.path().to_path_buf();
-    tauri::async_runtime::spawn_blocking({
-        let path = path.clone();
-        move || chat::write_atomic(&path, &text)
-    })
-    .await
-    .map_err(|_| orkivo_core::Error::Io("save task failed".into()))??;
-    let saved = path.to_string_lossy().into_owned();
-    store
-        .record_export(&conversation_id, message_id.as_deref(), &saved)
-        .await?;
-    Ok(Some(saved))
-}
-
-/// Deletes one conversation. Refused while it has a running reply.
-#[tauri::command]
-async fn delete_conversation(
-    store: State<'_, Store>,
-    turns: State<'_, Turns>,
-    id: String,
-) -> R<()> {
-    let _guard = turns.begin(&id)?; // BUSY while a reply streams; blocks new sends meanwhile
-    Ok(store.delete_conversation(&id).await?)
 }
 
 /// Where Orkivo keeps its database, shown on the Privacy page.
@@ -1291,39 +1299,14 @@ fn data_folder<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>) -> R<String> {
     Ok(dir.to_string_lossy().into_owned())
 }
 
-/// Writes every conversation as Markdown into a new folder inside one the user picks in the
-/// native dialog. Returns the new folder, or `None` if the user cancelled.
+/// Deletes Orkivo's records and chats. Never touches documents, chat folders the user chose or
+/// provider CLI data. Refused while a session or a chat reply is running.
 #[tauri::command]
-async fn export_all_history(store: State<'_, Store>) -> R<Option<String>> {
-    let files = store.all_markdown().await?;
-    let Some(parent) = rfd::AsyncFileDialog::new()
-        .set_title("Choose where to put the export folder")
-        .pick_folder()
-        .await
-    else {
-        return Ok(None);
-    };
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default();
-    let parent = parent.path().to_path_buf();
-    let dir = tauri::async_runtime::spawn_blocking(move || {
-        chat::write_export(&parent, &stamp.to_string(), &files)
-    })
-    .await
-    .map_err(|_| orkivo_core::Error::Io("export task failed".into()))??;
-    Ok(Some(dir.to_string_lossy().into_owned()))
-}
-
-/// Deletes Orkivo's records and the saved API key. Never touches documents, exported files or
-/// provider CLI data. Refused while a session or a reply is running.
-#[tauri::command]
-async fn delete_all_data(
+async fn delete_all_data<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
     store: State<'_, Store>,
     sup: State<'_, Sup>,
-    turns: State<'_, Turns>,
-    secrets: State<'_, Secrets>,
+    runs: State<'_, ChatRuns>,
     host_slot: State<'_, HostSlot>,
     host_secrets: State<'_, HostSecrets>,
     confirm: String,
@@ -1331,8 +1314,14 @@ async fn delete_all_data(
     if confirm != "DELETE" {
         return Err(orkivo_core::Error::InvalidInput("type DELETE to confirm".into()).into());
     }
-    if !sup.active_ids().is_empty() || !turns.is_idle() {
+    if !sup.active_ids().is_empty() || !runs.is_idle() {
         return Err(orkivo_core::Error::Busy.into());
+    }
+    match std::fs::remove_dir_all(chats_dir(&app)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(orkivo_core::Error::from(e).into());
+        }
+        _ => {}
     }
     let remotes = store.list_remote_hosts().await?;
     store.delete_all().await?;
@@ -1342,8 +1331,7 @@ async fn delete_all_data(
     if let Some(h) = host_slot.lock().await.take() {
         h.stop();
     }
-    secrets_call(&host_secrets.0, |s| s.delete()).await?;
-    secrets_call(&secrets, |s| s.delete()).await
+    secrets_call(&host_secrets.0, |s| s.delete()).await
 }
 
 #[derive(Serialize)]
@@ -1581,48 +1569,6 @@ async fn host_revoke(store: State<'_, Store>, slot: State<'_, HostSlot>, id: Str
     Ok(())
 }
 
-/// Streams one turn. Resolves with the final assistant message; Stop uses `cancel_turn`.
-#[tauri::command]
-async fn send_message(
-    store: State<'_, Store>,
-    api: State<'_, Api>,
-    secrets: State<'_, Secrets>,
-    turns: State<'_, Turns>,
-    turn: NewTurn,
-    on_event: Channel<TurnEvent>,
-) -> R<ChatMessage> {
-    let guard = turns.begin(&turn.conversation_id)?;
-    let key = secrets_call(&secrets, |s| s.get())
-        .await?
-        .ok_or(orkivo_core::Error::NoApiKey)?;
-    Ok(
-        chat::run_turn(&store, &api, &key, turn, &guard.cancel, |ev| {
-            let _ = on_event.send(ev);
-        })
-        .await?,
-    )
-}
-
-#[tauri::command]
-fn cancel_turn(turns: State<'_, Turns>, conversation_id: String) -> R<()> {
-    Ok(turns.cancel(&conversation_id)?)
-}
-
-/// Release builds always use the official endpoint; debug builds may point at a local fake
-/// server for UAT without provider calls.
-fn api_base_url() -> String {
-    #[cfg(debug_assertions)]
-    if let Ok(url) = std::env::var("ORKIVO_ANTHROPIC_BASE_URL") {
-        return url;
-    }
-    anthropic::DEFAULT_BASE_URL.to_owned()
-}
-
-#[tauri::command]
-async fn local_api_usage(store: State<'_, Store>) -> R<usage::LocalApiUsage> {
-    Ok(usage::local_api_usage(&store).await?)
-}
-
 #[tauri::command]
 async fn codex_usage(store: State<'_, Store>, account_id: String) -> R<()> {
     Ok(usage::refresh_codex(&store, &account_id).await?)
@@ -1746,6 +1692,7 @@ async fn workspace_has_git(
     Ok(workspace_inspector::has_git_worktree(&root).await?)
 }
 
+/// A text file in the workspace (or the session's folder) for the Files viewer.
 #[tauri::command]
 async fn preview_workspace_attachment(
     store: State<'_, Store>,
@@ -1753,14 +1700,13 @@ async fn preview_workspace_attachment(
     workspace_id: String,
     session_id: Option<String>,
     path: String,
-) -> R<AttachmentPreview> {
+) -> R<workspace_inspector::TextPreview> {
     let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
-    let preview = tauri::async_runtime::spawn_blocking(move || {
-        workspace_inspector::preview_attachment(&root, &path)
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        workspace_inspector::preview_text(&root, &path)
     })
     .await
-    .map_err(|error| orkivo_core::Error::Io(error.to_string()))??;
-    Ok(preview)
+    .map_err(|error| orkivo_core::Error::Io(error.to_string()))??)
 }
 
 #[tauri::command]
@@ -1784,29 +1730,6 @@ async fn workspace_change_diff(
 ) -> R<String> {
     let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
     Ok(workspace_inspector::change_diff(&root, &path).await?)
-}
-
-#[tauri::command]
-async fn list_library(store: State<'_, Store>, kind: LibraryKind) -> R<Vec<LibraryItem>> {
-    Ok(store.list_library(kind).await?)
-}
-
-#[tauri::command]
-async fn save_library(
-    store: State<'_, Store>,
-    kind: LibraryKind,
-    id: Option<String>,
-    name: String,
-    content: String,
-) -> R<LibraryItem> {
-    Ok(store
-        .save_library(kind, id.as_deref(), &name, &content)
-        .await?)
-}
-
-#[tauri::command]
-async fn delete_library(store: State<'_, Store>, kind: LibraryKind, id: String) -> R<()> {
-    Ok(store.delete_library(kind, &id).await?)
 }
 
 fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Builder<Rt> {
@@ -1842,6 +1765,15 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         start_shell,
         session_cwd,
         session_cd,
+        list_subfolders,
+        chat_list,
+        chat_get,
+        chat_create,
+        chat_send,
+        chat_stop,
+        chat_permission,
+        chat_pick_files,
+        chat_delete,
         session_branch,
         open_file_preview,
         list_archive_entries,
@@ -1870,28 +1802,10 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         ack_session_output,
         stop_session,
         list_sessions,
-        local_api_usage,
         codex_usage,
         account_usage_snapshots,
         pick_folder,
-        set_api_key,
-        has_api_key,
-        delete_api_key,
-        check_api_key,
-        list_profiles,
-        list_library,
-        save_library,
-        delete_library,
-        list_conversations,
-        create_conversation,
-        get_conversation,
-        pick_attachment,
-        preview_attachment,
-        reapprove_attachment,
-        save_markdown,
-        delete_conversation,
         data_folder,
-        export_all_history,
         delete_all_data,
         host_status,
         host_start,
@@ -1908,8 +1822,6 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         remote_watch,
         remote_unwatch,
         remote_stop,
-        send_message,
-        cancel_turn
     ])
 }
 
@@ -1919,12 +1831,18 @@ fn init_state(db: &std::path::Path) -> Result<(Store, Sup), orkivo_core::Error> 
     let store = tauri::async_runtime::block_on(async {
         let store = Store::open(db).await?;
         store.reconcile_interrupted().await?;
-        store.reconcile_interrupted_turns().await?;
         Ok::<_, orkivo_core::Error>(store)
     })?;
     let rt = tauri::async_runtime::handle().inner().clone();
     let sup = Supervisor::new(store.clone(), rt, Limits::default());
     Ok((store, sup))
+}
+
+pub const CHAT_PERMISSION_ARG: &str = orkivo_core::chat_permission::MCP_ARG;
+
+/// Helper mode: the MCP server Claude Code asks for per-action approval in Chats.
+pub fn chat_permission_server() {
+    orkivo_core::chat_permission::run_mcp_server();
 }
 
 /// Helper mode for the session-only Claude status line. It handles bounded stdin and stores
@@ -1963,6 +1881,7 @@ pub fn claude_usage_statusline() -> bool {
 pub fn run() {
     with_commands(tauri::Builder::default())
         .manage(PreviewRoots::default())
+        .manage(ChatRuns::default())
         .register_uri_scheme_protocol(PREVIEW_SCHEME, |ctx, request| {
             preview_response(
                 &ctx.app_handle().state::<PreviewRoots>(),
@@ -1980,14 +1899,26 @@ pub fn run() {
             if let Ok(executable) = std::env::current_exe() {
                 sup.configure_claude_usage(executable, db);
             }
+            if let Ok(executable) = std::env::current_exe() {
+                cli_chat::configure_permission_helper(&executable);
+            }
+            // One-time removal of the API key saved by the removed API-key chat (ADR 0020).
+            let marker = dir.join("legacy-api-key-removed");
+            if !marker.exists() {
+                std::thread::spawn(move || {
+                    if OsSecret(orkivo_core::secrets::LEGACY_API_KEY.into())
+                        .delete()
+                        .is_ok()
+                    {
+                        let _ = std::fs::write(marker, "");
+                    }
+                });
+            }
             app.manage(store);
             app.manage(sup);
-            app.manage::<Secrets>(Arc::new(OsKeyring));
             app.manage(HostSecrets(Arc::new(OsSecret(HOST_IDENTITY.into()))));
             app.manage(HostSlot::default());
             app.manage(RemoteWatch::default());
-            app.manage::<Api>(Arc::new(anthropic::Client::new(&api_base_url())?));
-            app.manage(Turns::default());
             app.manage(tauri::async_runtime::Mutex::new(()));
             Ok(())
         })
@@ -1996,9 +1927,9 @@ pub fn run() {
         .run(|app, event| {
             // Alpha policy: stop all sessions on exit, bounded wait (confirmation is Phase 02).
             if let tauri::RunEvent::Exit = event
-                && let Some(turns) = app.try_state::<Turns>()
+                && let Some(runs) = app.try_state::<ChatRuns>()
             {
-                turns.cancel_all();
+                runs.cancel_all();
             }
             if let tauri::RunEvent::Exit = event
                 && let Some(sup) = app.try_state::<Sup>()
@@ -2109,16 +2040,12 @@ mod tests {
         let app = with_commands(mock_builder())
             .manage(store)
             .manage(sup)
-            .manage::<Secrets>(Arc::new(orkivo_core::secrets::MemoryStore::default()))
             .manage(HostSecrets(Arc::new(
                 orkivo_core::secrets::MemoryStore::default(),
             )))
             .manage(HostSlot::default())
             .manage(RemoteWatch::default())
-            .manage::<Api>(Arc::new(
-                anthropic::Client::new("http://127.0.0.1:9").unwrap(),
-            ))
-            .manage(Turns::default())
+            .manage(ChatRuns::default())
             .build(mock_context(noop_assets()))
             .unwrap();
         let wv = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -2257,109 +2184,16 @@ mod tests {
             "INVALID_INPUT"
         );
 
-        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
-        let err = invoke(&wv, "set_api_key", serde_json::json!({"key": "has space"})).unwrap_err();
-        assert_eq!(err["code"], "INVALID_INPUT");
-        let set = invoke(&wv, "set_api_key", serde_json::json!({"key": "sk-test"})).unwrap();
-        assert!(set.is_null(), "no command echoes the key");
-        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), true);
-        let conv = invoke(
-            &wv,
-            "create_conversation",
-            serde_json::json!({"workspaceId": ws["id"]}),
-        )
-        .unwrap();
-        assert_eq!(conv["model"], "claude-opus-5-5");
-        assert!(conv["profile"].is_null());
-        let profiles = invoke(&wv, "list_profiles", none.clone()).unwrap();
-        assert_eq!(profiles[0]["id"], "summarize");
-        assert!(
-            profiles[0].get("system").is_none(),
-            "prompts stay in the core"
-        );
-        let err = invoke(
-            &wv,
-            "create_conversation",
-            serde_json::json!({"workspaceId": ws["id"], "profile": "nope"}),
-        )
-        .unwrap_err();
-        assert_eq!(err["code"], "INVALID_INPUT");
-        let detail = invoke(
-            &wv,
-            "get_conversation",
-            serde_json::json!({"id": conv["id"]}),
-        )
-        .unwrap();
-        assert_eq!(detail["messages"], serde_json::json!([]));
-        let list = invoke(
-            &wv,
-            "list_conversations",
-            serde_json::json!({"workspaceId": ws["id"]}),
-        )
-        .unwrap();
-        assert_eq!(list.as_array().unwrap().len(), 1);
-        let turn = |id: &serde_json::Value| {
-            serde_json::json!({
-            "turn": {"conversationId": id, "text": "hi", "attachment": null},
-            "onEvent": "__CHANNEL__:2"})
-        };
+        // Chats: ids are validated and an unknown chat is NOT_FOUND.
         assert_eq!(
-            invoke(&wv, "send_message", turn(&"nope".into())).unwrap_err()["code"],
-            "NOT_FOUND"
+            invoke(&wv, "chat_get", serde_json::json!({"id": "../x"})).unwrap_err()["code"],
+            "INVALID_INPUT"
         );
-        assert_eq!(
-            invoke(
-                &wv,
-                "cancel_turn",
-                serde_json::json!({"conversationId": conv["id"]})
-            )
-            .unwrap_err()["code"],
-            "NOT_RUNNING"
-        );
-        let err = invoke(
-            &wv,
-            "preview_attachment",
-            serde_json::json!({"path": "rel.txt"}),
-        )
-        .unwrap_err();
-        assert_eq!(err["code"], "INVALID_INPUT");
-        let err = invoke(
-            &wv,
-            "save_markdown",
-            serde_json::json!({"conversationId": conv["id"], "messageId": "nope"}),
-        )
-        .unwrap_err();
-        assert_eq!(
-            err["code"], "NOT_FOUND",
-            "bad input fails before any dialog"
-        );
-        invoke(&wv, "delete_api_key", none.clone()).unwrap();
-        assert_eq!(
-            invoke(&wv, "check_api_key", none.clone()).unwrap_err()["code"],
-            "NO_API_KEY"
-        );
-        assert_eq!(
-            invoke(&wv, "send_message", turn(&conv["id"])).unwrap_err()["code"],
-            "NO_API_KEY"
-        );
-
-        // Deletion: one conversation, then everything with a typed confirmation.
-        let del = |id: &serde_json::Value| {
-            invoke(&wv, "delete_conversation", serde_json::json!({"id": id}))
-        };
-        del(&conv["id"]).unwrap();
-        assert_eq!(del(&conv["id"]).unwrap_err()["code"], "NOT_FOUND");
         assert!(
             invoke(&wv, "data_folder", none.clone())
                 .unwrap()
                 .is_string()
         );
-        invoke(
-            &wv,
-            "set_api_key",
-            serde_json::json!({"key": "sk-ant-test-0000000000000000"}),
-        )
-        .unwrap();
         let wipe = |c: &str| invoke(&wv, "delete_all_data", serde_json::json!({"confirm": c}));
         assert_eq!(wipe("yes").unwrap_err()["code"], "INVALID_INPUT");
         wipe("DELETE").unwrap();
@@ -2367,7 +2201,6 @@ mod tests {
             invoke(&wv, "list_workspaces", none.clone()).unwrap(),
             serde_json::json!([])
         );
-        assert_eq!(invoke(&wv, "has_api_key", none.clone()).unwrap(), false);
 
         // No generic execution surface exists.
         assert!(invoke(&wv, "start_demo_session", serde_json::json!({})).is_err());

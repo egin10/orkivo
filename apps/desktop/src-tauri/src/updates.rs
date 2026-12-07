@@ -1,5 +1,5 @@
+use crate::ChatRuns;
 use crate::{IpcError, R, Sup};
-use orkivo_core::chat::Turns;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -93,10 +93,10 @@ pub(crate) fn open_app_releases<Rt: Runtime>(app: AppHandle<Rt>) -> R<()> {
         .map_err(failed)
 }
 
-fn require_idle(sup: &Sup, turns: &Turns) -> R<()> {
+fn require_idle(sup: &Sup, turns: &ChatRuns) -> R<()> {
     if !sup.active_ids().is_empty() || !turns.is_idle() {
         return Err(failed(
-            "Stop active sessions and turns before updating Orkivo.",
+            "Stop active sessions and chat replies before updating Orkivo.",
         ));
     }
     Ok(())
@@ -106,7 +106,7 @@ fn require_idle(sup: &Sup, turns: &Turns) -> R<()> {
 pub(crate) async fn install_app_update<Rt: Runtime>(
     app: AppHandle<Rt>,
     sup: State<'_, Sup>,
-    turns: State<'_, Turns>,
+    turns: State<'_, ChatRuns>,
     install_lock: State<'_, tauri::async_runtime::Mutex<()>>,
     version: String,
 ) -> R<()> {

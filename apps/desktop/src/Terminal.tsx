@@ -877,6 +877,8 @@ function PathBar({ visible, paneKey, sessionFor, sidTick, canNavigate }: {
   const [dir, setDir] = useState<string | null>(null);
   const [typing, setTyping] = useState<string | null>(null);
   const [error, setError] = useState("");
+  // Explorer-style folder menu opened from a chevron: the folders inside `base`.
+  const [menu, setMenu] = useState<{ x: number; y: number; base: string; names: string[] | null } | null>(null);
   const read = useCallback(() => {
     const sid = sessionFor(paneKey);
     // Follows the active pane: a pane with no process yet shows nothing.
@@ -901,6 +903,20 @@ function PathBar({ visible, paneKey, sessionFor, sidTick, canNavigate }: {
     setError("");
     void api.sessionCd(sid, target.trim()).then((now) => { setDir(now); window.setTimeout(() => void read(), 500); }, (e) => setError(errorMessage(e)));
   };
+  const join = (base: string, name: string) => base.endsWith(sep) || base.endsWith("/") ? base + name : base + sep + name;
+  const openMenu = (e: ReactMouseEvent, base: string) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    setMenu({ x: box.left, y: box.bottom + 2, base, names: null });
+    void api.listSubfolders(base).then(
+      (names) => setMenu((m) => m?.base === base ? { ...m, names } : m),
+      (err) => { setMenu(null); setError(errorMessage(err)); },
+    );
+  };
+  const chevron = (base: string) => (
+    <button type="button" aria-label={`Folders in ${base}`} title="Show folders" aria-haspopup="menu"
+      className="shrink-0 px-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+      onClick={(e) => openMenu(e, base)}><ChevronRight aria-hidden className="size-3" /></button>
+  );
   if (typing !== null) {
     return (
       <form className="mr-auto min-w-0 flex-1" onSubmit={(e) => { e.preventDefault(); go(typing); }}>
@@ -914,15 +930,36 @@ function PathBar({ visible, paneKey, sessionFor, sidTick, canNavigate }: {
     <nav aria-label="Current folder" title={dir} className="mr-auto flex min-w-0 flex-1 items-center gap-0.5 border px-1 py-0.5 font-mono text-xs"
       onDoubleClick={() => canNavigate && setTyping(dir)}>
       <Folder aria-hidden className="mx-1 size-3.5 shrink-0" />
-      {!windows && <span className="text-muted-foreground">/</span>}
+      {!windows && (canNavigate ? chevron("/") : <span className="text-muted-foreground">/</span>)}
       {parts.map((part, i) => (
         <span key={i} className={`flex items-center ${i < parts.length - 2 ? "min-w-0 shrink" : "shrink-0"}`}>
-          {i > 0 && <ChevronRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
+          {i > 0 && (canNavigate ? chevron(pathAt(i - 1)) : <ChevronRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />)}
           <button type="button" disabled={!canNavigate || i === parts.length - 1} title={pathAt(i)}
             className="truncate px-1 hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
             onClick={() => go(pathAt(i))}>{part}</button>
         </span>
       ))}
+      {canNavigate && parts.length > 0 && chevron(pathAt(parts.length - 1))}
+      {menu && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} />
+          <div role="menu" aria-label={`Folders in ${menu.base}`} onKeyDown={(e) => { if (e.key === "Escape") setMenu(null); }}
+            className="fixed z-50 flex max-h-80 w-64 flex-col gap-0.5 overflow-y-auto overscroll-contain border-2 bg-popover p-1 font-sans text-sm shadow-md"
+            style={{ left: menu.x, top: menu.y }}>
+            {menu.names === null ? <span className="px-2 py-1 text-muted-foreground">Loading…</span>
+              : menu.names.length === 0 ? <span className="px-2 py-1 text-muted-foreground">No folders</span>
+              : menu.names.map((name, i) => (
+                <button key={name} role="menuitem" type="button" autoFocus={i === 0}
+                  title={name}
+                  // shrink-0: in a scrolling column, shrinking rows would overlap each other.
+                  className="flex min-h-7 w-full shrink-0 items-center gap-2 px-2 py-1 text-left leading-5 hover:bg-accent focus:bg-accent focus:outline-none"
+                  onClick={() => { setMenu(null); go(join(menu.base, name)); }}>
+                  <Folder aria-hidden className="size-3.5 shrink-0" /><span className="min-w-0 truncate">{name}</span>
+                </button>
+              ))}
+          </div>
+        </>
+      )}
       {canNavigate && <button type="button" aria-label="Type a folder path" title="Type a folder path (or double-click)"
         className="ml-auto shrink-0 px-1 hover:bg-accent" onClick={() => setTyping(dir)}><Pencil aria-hidden className="size-3" /></button>}
       {error && <span role="alert" className="shrink-0 text-destructive">{error}</span>}

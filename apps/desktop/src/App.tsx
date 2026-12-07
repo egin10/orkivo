@@ -2,7 +2,7 @@ import finishedSound from "./agent-finished.wav";
 import askingSound from "./agent-asking.wav";
 import { Tabs } from "@base-ui/react/tabs";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, Database, FolderKanban, LayoutDashboard, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
+import { Bot, Database, FolderKanban, LayoutDashboard, MessagesSquare, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -18,6 +18,7 @@ import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
 import { ProviderIcon, Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
 import { AppUpdates } from "@/AppUpdates";
+import { Chats } from "@/Chats";
 import { Office } from "@/Office";
 import { PrivacyCard } from "@/Privacy";
 import { HostCard } from "@/Host";
@@ -27,10 +28,11 @@ import type { LiveSession, SessionRequest } from "@/Terminal";
 const SECTIONS = [
   "Overview",
   "Workspaces",
-  "Databases",
+  "Chats",
   "Spaces",
+  "Databases",
 ] as const;
-const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Databases: Database, Spaces: SquareTerminal } as const;
+const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Databases: Database, Spaces: SquareTerminal, Chats: MessagesSquare } as const;
 type Section = (typeof SECTIONS)[number] | "Settings";
 const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "General"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
@@ -225,6 +227,8 @@ export default function App() {
         <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} onTabs={setTabs} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
           space={space} hosts={hosts} />
         {section === "Databases" && <Databases onChange={setDbCount} />}
+        {/* Kept mounted so a reply keeps streaming while another page is shown. */}
+        <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} /></div>
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
         {!isSessions && (
           <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-border pt-2 font-mono text-xs text-muted-foreground">

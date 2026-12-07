@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Download, ShieldCheck, Trash2 } from "lucide-react";
+import { ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { AlertDialog, AlertDialogContent } from "@/components/ui/dialog";
@@ -9,15 +9,8 @@ import { api, friendlyError } from "@/ipc";
 /** What Orkivo keeps, what leaves the computer, and controls to export or delete it. */
 export function PrivacyCard() {
   const [folder, setFolder] = useState<string | null>(null);
-  const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => void api.dataFolder().then(setFolder, () => {}), []);
-
-  const exportAll = () => {
-    setStatus(null);
-    setError(null);
-    api.exportAllHistory().then((dir) => dir && setStatus(`History exported to ${dir}`), (e) => setError(friendlyError(e)));
-  };
 
   return (
     <Card>
@@ -28,21 +21,19 @@ export function PrivacyCard() {
       <CardContent className="flex flex-col gap-3 text-sm">
         <ul className="list-disc space-y-1 pl-5">
           <li>
-            <span className="font-medium">Stored on this computer:</span> workspaces, conversations, the names and fingerprints of approved documents (not their content), and where you saved Markdown files
-            {folder && <> — in <span className="break-all font-mono text-xs">{folder}</span></>}. Your API key is in the system password store.
+            <span className="font-medium">Stored on this computer:</span> workspaces, session history, chats and settings
+            {folder && <> — in <span className="break-all font-mono text-xs">{folder}</span></>}. Provider logins stay in each provider's own folder.
           </li>
           <li>
-            <span className="font-medium">Sent to Anthropic:</span> your messages, the documents you approve, and the earlier turns of that conversation, each time you send.
+            <span className="font-medium">Sent to the provider:</span> agents and chats run Claude Code or Codex with the account you choose; what they send (your messages, and files they read) goes to Anthropic or OpenAI as with those tools on their own.
           </li>
           <li>
-            <span className="font-medium">Kept by Anthropic:</span> decided by Anthropic's own policy (see anthropic.com/legal), not by Orkivo. Deleting here does not delete anything at Anthropic.
+            <span className="font-medium">Kept by the provider:</span> decided by Anthropic's or OpenAI's own policy, not by Orkivo. Deleting here does not delete anything at the provider.
           </li>
         </ul>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={exportAll}><Download aria-hidden /> Export all history</Button>
           <DeleteAll onError={setError} />
         </div>
-        {status && <p role="status" className="break-all">{status}</p>}
         {error && <p role="alert" className="text-destructive">{error}</p>}
       </CardContent>
     </Card>
@@ -67,7 +58,7 @@ function DeleteAll({ onError }: { onError: (e: string | null) => void }) {
       </AlertDialog.Trigger>
       <AlertDialogContent
         title="Delete all Orkivo data?"
-        description="Removes every workspace, conversation and setting from Orkivo, and the saved API key. Your documents, exported files and other apps' data are not touched. This cannot be undone."
+        description="Removes every workspace, chat and setting from Orkivo. Your documents, chat folders you chose, provider logins and other apps' data are not touched. This cannot be undone."
       >
         <Input aria-label="Type DELETE to confirm" placeholder="Type DELETE to confirm" value={typed} onChange={(e) => setTyped(e.target.value)} />
         <div className="flex justify-end gap-2">

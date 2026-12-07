@@ -1,28 +1,6 @@
-//! Usage from recorded Orkivo API replies and Codex's documented account RPCs.
+//! Usage from Codex's documented account RPCs and Claude Code's status line.
 use crate::{Error, Result, storage::Store};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Serialize, sqlx::FromRow)]
-#[serde(rename_all = "camelCase")]
-pub struct LocalApiUsage {
-    pub input_tokens: Option<i64>,
-    pub output_tokens: Option<i64>,
-    pub tracked_replies: i64,
-    pub total_replies: i64,
-}
-
-pub async fn local_api_usage(store: &Store) -> Result<LocalApiUsage> {
-    Ok(sqlx::query_as(
-        "SELECT SUM(m.input_tokens) AS input_tokens, SUM(m.output_tokens) AS output_tokens,
-           COUNT(CASE WHEN m.input_tokens IS NOT NULL OR m.output_tokens IS NOT NULL THEN 1 END) AS tracked_replies,
-           COUNT(*) AS total_replies
-         FROM chat_messages m JOIN conversations c ON c.id = m.conversation_id
-         WHERE c.provider = 'anthropicApi' AND m.role = 'assistant'
-           AND m.state IN ('COMPLETE', 'CANCELLED', 'FAILED', 'INTERRUPTED', 'REFUSED')",
-    )
-    .fetch_one(&store.pool)
-    .await?)
-}
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -434,6 +412,23 @@ pub struct ModelInfo {
     pub is_default: bool,
 }
 
+/// Claude Code's documented model aliases; each follows the latest model of its family.
+pub fn claude_models() -> Vec<ModelInfo> {
+    [
+        ("opus", "Opus"),
+        ("sonnet", "Sonnet"),
+        ("haiku", "Haiku"),
+        ("fable", "Fable"),
+    ]
+    .into_iter()
+    .map(|(id, name)| ModelInfo {
+        id: id.into(),
+        display_name: name.into(),
+        is_default: false,
+    })
+    .collect()
+}
+
 #[cfg(target_os = "linux")]
 pub async fn codex_models(store: &Store, account_id: Option<&str>) -> Result<Vec<ModelInfo>> {
     codex::models(store, account_id).await
@@ -449,33 +444,6 @@ pub async fn codex_models(_: &Store, _: Option<&str>) -> Result<Vec<ModelInfo>> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::NewWorkspace;
-
-    #[tokio::test]
-    async fn local_api_usage_counts_only_reported_assistant_tokens() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("usage.db")).await.unwrap();
-        let workspace = store
-            .create_workspace(NewWorkspace {
-                name: "Example".into(),
-                root_path: None,
-                category: None,
-            })
-            .await
-            .unwrap();
-        sqlx::query("INSERT INTO conversations (id, workspace_id, provider, model, title, created_at, updated_at) VALUES ('c', ?, 'anthropicApi', 'model', 'title', 'now', 'now')")
-            .bind(workspace.id).execute(&store.pool).await.unwrap();
-        sqlx::query(
-            "INSERT INTO chat_messages (id, conversation_id, seq, role, text, state, input_tokens, output_tokens, created_at)
-             VALUES ('m1', 'c', 1, 'assistant', '', 'COMPLETE', 7, 3, 'now'),
-                    ('m2', 'c', 2, 'assistant', '', 'CANCELLED', 5, NULL, 'now'),
-                    ('m3', 'c', 3, 'assistant', '', 'FAILED', NULL, NULL, 'now'),
-                    ('m4', 'c', 4, 'user', '', 'COMPLETE', 999, 999, 'now')",
-        ).execute(&store.pool).await.unwrap();
-        let data = local_api_usage(&store).await.unwrap();
-        assert_eq!((data.input_tokens, data.output_tokens), (Some(12), Some(3)));
-        assert_eq!((data.tracked_replies, data.total_replies), (2, 3));
-    }
 
     #[cfg(unix)]
     #[tokio::test]

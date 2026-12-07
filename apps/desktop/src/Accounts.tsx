@@ -1,6 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Check, FolderOpen, Trash2, UserPlus } from "lucide-react";
-import { ApiKeyCard } from "@/ApiKey";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -111,10 +110,6 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
           <h2 id="provider-setup-heading" className="font-heading text-sm font-semibold">Provider setup</h2>
           {providerSetup}
         </section>}
-        <section className="shrink-0 space-y-2" aria-labelledby="api-credentials-heading">
-          <h2 id="api-credentials-heading" className="font-heading text-sm font-semibold">API credentials</h2>
-          <ApiKeyCard />
-        </section>
       </div>
       <p className="text-xs text-muted-foreground">Remove only forgets the account in Orkivo; its folder and login stay on this computer.</p>
     </div>

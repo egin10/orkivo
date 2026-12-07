@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { api, errorMessage, PROVIDERS, type Account, type UsageSnapshot, type LocalApiUsage } from "@/ipc";
+import { api, errorMessage, PROVIDERS, type Account, type UsageSnapshot } from "@/ipc";
 import type { LiveSession } from "@/Terminal";
 
 const STALE_AFTER_MS = 15 * 60_000;
@@ -18,7 +18,6 @@ export function AccountUsage({ live, onSession }: {
   onSession: (key: string) => void;
 }) {
   const [accounts, setAccounts] = useState<Account[]>();
-  const [apiUsage, setApiUsage] = useState<LocalApiUsage>();
   const [listError, setListError] = useState("");
   const [busy, setBusy] = useState<string>();
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -47,8 +46,6 @@ export function AccountUsage({ live, onSession }: {
     let current = true;
     void api.listAccounts().then((items) => { if (current) setAccounts(items); },
       (error) => { if (current) setListError(errorMessage(error)); });
-    void api.localApiUsage().then((usage) => { if (current) setApiUsage(usage); },
-      () => {});
     return () => { current = false; };
   }, []);
 
@@ -122,16 +119,6 @@ export function AccountUsage({ live, onSession }: {
             </li>
           );
         })}
-        {!!apiUsage?.totalReplies && (
-          <li className="flex min-w-0 flex-col gap-1 border-2 bg-background p-3 text-sm">
-            <span className="font-medium">Anthropic API <span className="text-xs font-normal text-muted-foreground">Local Orkivo history</span></span>
-            <span className="text-xs text-muted-foreground">
-              {apiUsage.trackedReplies
-                ? `${apiUsage.inputTokens?.toLocaleString() ?? "—"} in · ${apiUsage.outputTokens?.toLocaleString() ?? "—"} out`
-                : "Usage unavailable"}
-            </span>
-          </li>
-        )}
       </ul>
     </section>
   );
