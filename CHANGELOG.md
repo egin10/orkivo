@@ -17,6 +17,7 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 - Model pickers list the models each Claude login actually offers, read from Claude Code (the initialize request the Agent SDK uses, no prompt sent), instead of fixed aliases. Chats have the model picker beside Send, also in a running chat.
 - New chats need a folder (files the AI creates are saved there): it starts as your Documents folder and can be changed; Send stays disabled without one.
 - Chats: questions from Claude (AskUserQuestion) show as options you pick or answer in your own words, then Submit, like the Claude CLI. A Project memory button edits the folder's CLAUDE.md / AGENTS.md, shared by every chat in that folder. Shorter account ("Claude - gin") and model labels and narrower pickers on the New chat page.
+- Chats: switch the account or provider of a running chat next to the model; the conversation continues there with a recap of the chat.
 - Clicking a chat or agent notification opens that chat or session. Agent notifications appear only in Developer mode. The chat progress buddy is a random pixel critter (buddy, T-rex, bird, running cat or hopping frog) in a random Orkivo colour.
 - Dark mode uses neutral greys instead of purple-tinted backgrounds; the lavender brand colour stays.
 - Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.

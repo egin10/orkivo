@@ -1225,6 +1225,28 @@ fn chat_set_model<Rt: tauri::Runtime>(
     Ok(cli_chat::set_model(&chats_dir(&app)?, &id, &model)?)
 }
 
+/// Moves the chat to another account or provider (a new session there, see `set_target`).
+#[tauri::command]
+async fn chat_set_account<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    runs: State<'_, ChatRuns>,
+    id: String,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> R<cli_chat::Chat> {
+    if runs.0.lock().unwrap().contains_key(&id) {
+        return Err(orkivo_core::Error::Conflict("Wait for the reply to finish.".into()).into());
+    }
+    account_home(&store, provider, account_id.clone()).await?;
+    Ok(cli_chat::set_target(
+        &chats_dir(&app)?,
+        &id,
+        provider,
+        account_id,
+    )?)
+}
+
 /// New chat for an account; `folder` null gives it a private empty folder.
 #[tauri::command]
 async fn chat_create<Rt: tauri::Runtime>(
@@ -1913,6 +1935,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         chat_permission,
         chat_file_preview,
         chat_set_model,
+        chat_set_account,
         chat_memory_get,
         chat_memory_set,
         chat_pick_files,

@@ -109,7 +109,7 @@ export function Chats({ visible, startIn, focus, onActivity, onFinished, onAskin
             onDeleted={(id) => { close(id); void reloadRecent(); }} />
         )}
         {open.map((id) => (
-          <ChatView key={id} id={id} visible={visible && selected === id} jump={focus?.id === id ? focusSeen : 0} label={label}
+          <ChatView key={id} id={id} visible={visible && selected === id} jump={focus?.id === id ? focusSeen : 0} label={label} targets={targets}
             takeFirst={() => { const f = firstMessage.current.get(id); firstMessage.current.delete(id); return f; }}
             onTitle={(title) => setTitles((t) => t[id] === title ? t : { ...t, [id]: title })}
             onSaved={() => void reloadRecent()}
@@ -297,12 +297,13 @@ function Composer({ visible, busy, onSend, onStop, footer, model, placeholder, a
   );
 }
 
-function ChatView({ id, visible, jump = 0, label, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone, onAsk }: {
+function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, onSaved, onMissing, onWorking, onDone, onAsk }: {
   id: string;
   visible: boolean;
   /** Changes when a notification asks to show this chat; it then scrolls to the end. */
   jump?: number;
   label: (t: Target) => string;
+  targets: { target: Target; label: string }[];
   takeFirst: () => { text: string; files: string[] } | undefined;
   onTitle: (title: string) => void;
   onSaved: () => void;
@@ -408,9 +409,20 @@ function ChatView({ id, visible, jump = 0, label, takeFirst, onTitle, onSaved, o
       <div className="w-full shrink-0 px-4 pt-2">
         <Composer visible={visible} busy={!!pending} onStop={() => void api.chatStop(id)} placeholder="Reply…"
           onSend={(text, files) => send(chat, text, files)}
-          model={<ModelSelect provider={chat.provider} accountId={chat.accountId} value={chat.model} defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model"
-            onChange={(m) => void api.chatSetModel(id, m).then(setChat, (e) => setError(errorMessage(e)))} />}
-          footer={<><ProjectMemory chatId={id} provider={chat.provider} /><span className="truncate text-xs text-muted-foreground" title={chat.folder}>{label(chat)} · <FolderOpen aria-hidden className="inline size-3" /> {baseName(chat.folder)}</span></>} />
+          model={<>
+            <select aria-label="Account" className={`${pill} max-w-40`} value={targetKey(chat)} disabled={!!pending}
+              title="Switching starts a new conversation with that account; the AI gets a recap of this chat"
+              onChange={(e) => {
+                const t = targets.find((x) => targetKey(x.target) === e.target.value)?.target;
+                if (t) void api.chatSetAccount(id, t.provider, t.accountId).then(setChat, (err) => setError(errorMessage(err)));
+              }}>
+              {!targets.some((t) => targetKey(t.target) === targetKey(chat)) && <option value={targetKey(chat)}>{label(chat)}</option>}
+              {targets.map((t) => <option key={targetKey(t.target)} value={targetKey(t.target)}>{t.label}</option>)}
+            </select>
+            <ModelSelect provider={chat.provider} accountId={chat.accountId} value={chat.model} defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model"
+            onChange={(m) => void api.chatSetModel(id, m).then(setChat, (e) => setError(errorMessage(e)))} />
+          </>}
+          footer={<><ProjectMemory chatId={id} provider={chat.provider} /><span className="truncate text-xs text-muted-foreground" title={chat.folder}><FolderOpen aria-hidden className="inline size-3" /> {baseName(chat.folder)}</span></>} />
       </div>
     </section>
   );

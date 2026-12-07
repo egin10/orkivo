@@ -433,6 +433,9 @@ export const api = {
   /** The chat folder's CLAUDE.md / AGENTS.md: instructions every chat in that folder reads. */
   chatMemoryGet: (id: string) => invoke<{ file: string; content: string }>("chat_memory_get", { id }),
   chatMemorySet: (id: string, content: string) => invoke<{ file: string; content: string }>("chat_memory_set", { id, content }),
+  /** Another account or provider for the chat; the conversation restarts there with a recap. */
+  chatSetAccount: (id: string, provider: ProviderKind, accountId: string | null) =>
+    invoke<CliChat>("chat_set_account", { id, provider, accountId }),
   chatSetModel: (id: string, model: string) => invoke<CliChat>("chat_set_model", { id, model }),
   chatDelete: (id: string) => invoke<void>("chat_delete", { id }),
   // `sessionId`: inspect that pane's current folder instead of the workspace folder.

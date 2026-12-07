@@ -310,6 +310,56 @@ pub fn set_model(dir: &Path, id: &str, model: &str) -> Result<Chat> {
     Ok(chat)
 }
 
+/// Switches the chat to another account (or provider). Sessions live in each account's own
+/// config folder, so the conversation restarts there; the next message carries a recap.
+pub fn set_target(
+    dir: &Path,
+    id: &str,
+    provider: ProviderKind,
+    account_id: Option<String>,
+) -> Result<Chat> {
+    let mut chat = get(dir, id)?;
+    if chat.provider != provider || chat.account_id != account_id {
+        // Model ids differ between providers and plans; start from the account's default.
+        if chat.provider != provider {
+            chat.model.clear();
+        }
+        chat.provider = provider;
+        chat.account_id = account_id;
+        chat.session = None;
+        save(dir, &chat)?;
+    }
+    Ok(chat)
+}
+
+const MAX_RECAP: usize = 24 * 1024;
+
+/// The latest messages as plain text (at most `MAX_RECAP`), for a chat that lost its session.
+fn recap(messages: &[Message]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut size = 0;
+    for m in messages.iter().rev().filter(|m| !m.text.trim().is_empty()) {
+        let who = if m.role == "user" {
+            "User"
+        } else {
+            "Assistant"
+        };
+        let line = format!("{who}: {}", m.text.trim());
+        if size + line.len() > MAX_RECAP {
+            break;
+        }
+        size += line.len();
+        lines.push(line);
+    }
+    (!lines.is_empty()).then(|| {
+        lines.reverse();
+        format!(
+            "Earlier conversation in this chat (continued with another account, so you have no memory of it):\n\n{}\n\n---\n\n",
+            lines.join("\n\n")
+        )
+    })
+}
+
 pub fn create(
     dir: &Path,
     files_dir: &Path,
@@ -649,6 +699,11 @@ pub async fn send(
         for p in &copied {
             prompt.push_str(&format!("\n- {}", p.to_string_lossy()));
         }
+    }
+    if chat.session.is_none()
+        && let Some(r) = recap(&chat.messages)
+    {
+        prompt.insert_str(0, &r);
     }
     if chat.messages.is_empty() {
         chat.title = title_from(if text.is_empty() { &names[0] } else { text });
@@ -1085,6 +1140,49 @@ mod tests {
                 Parsed::Failed("usage limit".into()),
             ]
         );
+    }
+
+    #[test]
+    fn switching_account_restarts_the_session_with_a_recap() {
+        let data = tempfile::tempdir().unwrap();
+        let mut c = create(
+            data.path(),
+            &data.path().join("files"),
+            ProviderKind::ClaudeCode,
+            None,
+            "opus",
+            None,
+        )
+        .unwrap();
+        c.session = Some("s1".into());
+        c.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "Budget?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "120.".into(),
+                ..Default::default()
+            },
+        ];
+        save(data.path(), &c).unwrap();
+        let same = set_target(data.path(), &c.id, ProviderKind::ClaudeCode, None).unwrap();
+        assert_eq!(same.session.as_deref(), Some("s1"));
+        let moved = set_target(
+            data.path(),
+            &c.id,
+            ProviderKind::ClaudeCode,
+            Some("a2".into()),
+        )
+        .unwrap();
+        assert_eq!((moved.session, moved.model.as_str()), (None, "opus"));
+        let codex = set_target(data.path(), &c.id, ProviderKind::Codex, None).unwrap();
+        assert_eq!(codex.model, "");
+        let r = recap(&codex.messages).unwrap();
+        assert!(r.contains("User: Budget?\n\nAssistant: 120."));
+        assert!(recap(&[]).is_none());
     }
 
     #[test]

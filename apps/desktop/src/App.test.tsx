@@ -296,6 +296,8 @@ beforeEach(() => {
         return { file: "/home/u/skills/tidy/CLAUDE.md", content: "" };
       case "chat_memory_set":
         return { file: "/home/u/skills/tidy/CLAUDE.md", content: (args as { content: string }).content };
+      case "chat_set_account":
+        return { id: "c1", provider: (args as { provider: string }).provider, accountId: (args as { accountId: string | null }).accountId, model: "", folder: "/home/u/skills/tidy", title: "What is the budget?", session: null, updatedAt: 4, messages: [] };
       case "chat_set_model":
         return { id: "c1", provider: "claudeCode", accountId: null, model: (args as { model: string }).model, folder: "/data/chats/files/c1", title: "What is the budget?", session: "s1", updatedAt: 3, messages: [] };
       case "chat_pick_files":
@@ -1342,6 +1344,11 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   await waitFor(() => expect(chatModel).toBeEnabled());
   await user.selectOptions(chatModel, "sonnet");
   expect(calls.find((c) => c.cmd === "chat_set_model")?.args).toEqual({ id: "c1", model: "sonnet" });
+  // The account can be switched in a running chat too.
+  const chatAccount = within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("combobox", { name: "Account" });
+  await user.selectOptions(chatAccount, "Codex - default");
+  expect(calls.find((c) => c.cmd === "chat_set_account")?.args).toEqual({ id: "c1", provider: "codex", accountId: null });
+  await waitFor(() => expect(chatAccount).toHaveDisplayValue("Codex - default"));
   // Project memory edits the folder's CLAUDE.md, shared by every chat there.
   await user.click(screen.getByRole("button", { name: "Project memory" }));
   await user.type(await screen.findByRole("textbox", { name: "Project memory" }), "Use metric units.");
