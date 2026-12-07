@@ -238,9 +238,9 @@ export default function App() {
           </Button>
         </div>
       </nav>
-      <main className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${isSessions ? "p-3" : "p-6"}`}>
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-4">
         {/* Page header with the Orkivo banner on the right, on the Orkivo sky background. */}
-        <header aria-label="Page header" className={`office-sky office-brand flex shrink-0 items-center justify-between gap-3 ${isSessions ? "mb-3" : "mb-4"}`}>
+        <header aria-label="Page header" className="office-sky office-brand mb-3 flex shrink-0 items-center justify-between gap-3">
           <div className="office-skyline" aria-hidden="true"><span /><span /><span /><span /></div>
           <h1 className="relative font-heading text-xl font-semibold">{section}</h1>
           <div className="relative flex flex-col items-end font-heading text-lg font-bold tracking-widest">
