@@ -249,14 +249,14 @@ beforeEach(() => {
           { id: "docs@market", name: "docs", description: "Writes docs", marketplace: "market", installCount: 3 },
         ];
       case "open_share_package":
-        return { path: "/tmp/shared.orkivo", preview: {
+        return { path: "/tmp/shared.zip", preview: {
           skills: [{ name: "tidy", description: "Tidies", files: ["SKILL.md"], bytes: 20, skillMd: "---\nname: tidy\n---" }],
           plugins: [{ id: "docs@market", marketplaceSource: "o/market" }],
         } };
       case "import_share_package":
         return "skill tidy: installed\nplugin docs@market: installed";
       case "export_share_package":
-        return "/tmp/out.orkivo";
+        return "/tmp/out.zip";
       case "change_plugin":
         return '{"ok":true}';
       case "plugin_details":
@@ -1171,7 +1171,7 @@ test("plugins can be updated after approval, and share packages export and impor
   await user.click(screen.getByRole("button", { name: "Share: export / import…" }));
   await user.click(screen.getByRole("checkbox", { name: "lint@market" }));
   await user.click(screen.getByRole("button", { name: "Export 1 item(s)…" }));
-  expect(await screen.findByText("Saved /tmp/out.orkivo")).toBeVisible();
+  expect(await screen.findByText("Saved /tmp/out.zip")).toBeVisible();
   expect(calls).toContainEqual({ cmd: "export_share_package", args: { provider: "claudeCode", accountId: "a1", skills: [], plugins: ["lint@market"] } });
 
   await user.click(screen.getByRole("tab", { name: "Import" }));
@@ -1184,5 +1184,5 @@ test("plugins can be updated after approval, and share packages export and impor
   await user.click(within(contents).getByRole("checkbox", { name: /may run code/ }));
   await user.click(go);
   await waitFor(() => expect(calls.filter((c) => c.cmd === "import_share_package")).toHaveLength(2));
-  expect(calls).toContainEqual({ cmd: "import_share_package", args: { provider: "claudeCode", accountId: "a2", path: "/tmp/shared.orkivo", skills: ["tidy"], plugins: ["docs@market"], approveCode: true } });
+  expect(calls).toContainEqual({ cmd: "import_share_package", args: { provider: "claudeCode", accountId: "a2", path: "/tmp/shared.zip", skills: ["tidy"], plugins: ["docs@market"], approveCode: true } });
 });

@@ -15,7 +15,7 @@ Orkivo is a local-first desktop workspace for developers who work with CLI agent
 - **Accounts**: several provider accounts side by side, each signed in through the provider's own CLI. Orkivo never collects credentials.
 - **Usage**: per-account limits with progress bars and reset times on the Overview.
 - **Files**: file and diff viewer, previews for HTML, images and PDFs, archive listings, and Open with default app for office, audio and video.
-- **Plugins and Skills**: installed items grouped by provider and account, plugin updates, and `.orkivo` packages to share them.
+- **Plugins and Skills**: installed items grouped by provider and account, plugin updates, and `.zip` share packages.
 - **Databases**: read-only database access for agents through DBHub (MCP).
 
 ## Next steps

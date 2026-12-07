@@ -707,16 +707,19 @@ async fn export_share_package(
     let home = account_home(&store, provider, account_id).await?;
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Export Skills and plugins")
-        .set_file_name("shared.orkivo")
-        .add_filter("Orkivo package", &["orkivo"])
+        .set_file_name("orkivo-share.zip")
+        .add_filter("Orkivo share package", &["zip"])
         .save_file()
         .await
     else {
         return Ok(None);
     };
     let mut out = file.path().to_path_buf();
-    if out.extension().is_none_or(|e| e != "orkivo") {
-        out.set_extension("orkivo");
+    if out
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("zip"))
+    {
+        out.set_extension("zip");
     }
     let shown = out.to_string_lossy().into_owned();
     tauri::async_runtime::spawn_blocking(move || {
@@ -739,7 +742,7 @@ struct OpenedPackage {
 async fn open_share_package() -> R<Option<OpenedPackage>> {
     let Some(file) = rfd::AsyncFileDialog::new()
         .set_title("Import Skills and plugins")
-        .add_filter("Orkivo package", &["orkivo"])
+        .add_filter("Orkivo share package", &["zip"])
         .pick_file()
         .await
     else {
@@ -771,8 +774,15 @@ async fn import_share_package(
     approve_code: bool,
 ) -> R<String> {
     let path = std::path::PathBuf::from(path);
-    if path.extension().is_none_or(|e| e != "orkivo") || !path.is_file() {
-        return Err(orkivo_core::Error::InvalidInput("Pick an .orkivo package.".into()).into());
+    if path
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("zip"))
+        || !path.is_file()
+    {
+        return Err(orkivo_core::Error::InvalidInput(
+            "Pick an Orkivo share package (.zip).".into(),
+        )
+        .into());
     }
     let home = account_home(&store, provider, account_id).await?;
     let preview = {

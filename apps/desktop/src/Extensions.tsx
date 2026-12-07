@@ -152,7 +152,7 @@ async function forEachTarget(profiles: Profile[], keys: string[], run: (key: str
 
 type Scope = ReturnType<typeof useScope>;
 
-/** Export chosen account Skills and plugins to a `.orkivo` file, or import one into chosen profiles. */
+/** Export chosen account Skills and plugins to a `.zip` package, or import one into chosen profiles. */
 function Share({ s }: { s: Scope }) {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<"export" | "import">("export");
@@ -211,7 +211,7 @@ function Share({ s }: { s: Scope }) {
           <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setOpen(false)}>Close</Button>
         </CardTitle>
         <CardDescription>
-          A <code>.orkivo</code> file holds account Skills (their files) and plugin names with their public marketplace. It never holds logins, keys or local paths.
+          A share package (a <code>.zip</code> file) holds account Skills (their files) and plugin names with their public marketplace. It never holds logins, keys or local paths.
         </CardDescription>
         <div role="tablist" aria-label="Share" className="flex gap-1">
           <Button role="tab" aria-selected={mode === "export"} size="sm" variant={mode === "export" ? "default" : "ghost"} onClick={() => switchMode("export")}>Export</Button>

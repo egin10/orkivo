@@ -25,7 +25,7 @@ Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agen
 | **Accounts** | Several Claude Code and Codex accounts, each signed in through the provider's own CLI. Models are listed by the provider. |
 | **Files** | Files and Changes drawers that follow the selected pane's folder: VS Code style file and diff viewer, file-type icons, previews for HTML, images and PDFs, archive listings, and Open with default app for office, audio and video files. |
 | **Usage** | Per-account limits on the Overview as progress bars with reset times. |
-| **Extensions** | Installed Plugins and Skills grouped by provider and account. Update plugins, and share Skills and plugins as `.orkivo` packages that others import into the profiles they choose. |
+| **Extensions** | Installed Plugins and Skills grouped by provider and account. Update plugins, and share Skills and plugins as `.zip` packages that others import into the profiles they choose. |
 | **Databases** | Give agents read-only access to PostgreSQL, MySQL, MariaDB, SQL Server or SQLite through [DBHub](https://github.com/bytebase/dbhub) (MCP), in the accounts you pick. |
 
 ## Quick start

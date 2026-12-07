@@ -29,7 +29,7 @@ Orkivo is MIT-licensed. Review third-party redistribution rights before the firs
 
 ## Phase 10 / Orkivo Hub
 
-1. (Shipped early, local only: `.orkivo` packages for Skills and plugin references; conflicts are skipped, not replaced yet.) Ship skill package export/import first. Users can share a package directly and import it locally without an Orkivo account. Preview the instructions, included files, version, and compatible providers. On conflicts, offer to keep a copy or explicitly replace the installed version.
+1. (Shipped early, local only: `.zip` share packages for Skills and plugin references; conflicts are skipped, not replaced yet.) Ship skill package export/import first. Users can share a package directly and import it locally without an Orkivo account. Preview the instructions, included files, version, and compatible providers. On conflicts, offer to keep a copy or explicitly replace the installed version.
 2. Add plugin and MCP configuration packages. Preview the source, version, command, and requested permissions before import. Import stores the reviewed configuration. Installation and activation each require explicit approval.
 3. Share connection profiles as templates containing a label, provider, and shareable settings. On import, the recipient selects an existing local profile or creates one using the provider's official login or API-key flow. Account identity and model selection are separate.
 4. Reuse the package format for curated Hub distribution. Packages exclude API keys, login tokens, provider login directories, chat history, and private local paths. Recipients configure their own secrets locally.

@@ -1,4 +1,4 @@
-//! Share packages (`.orkivo`): a zip with `orkivo-package.json`, account Skills under
+//! Share packages (`.zip`): a zip with `orkivo-package.json`, account Skills under
 //! `skills/<name>/` and plugin references (id plus a public marketplace source). Packages never
 //! hold secrets, login folders or private paths; importing a plugin goes through the provider's
 //! own `plugin marketplace add` / `plugin install` and needs the same code approval as installing
@@ -348,7 +348,7 @@ mod tests {
     fn export_preview_and_import_round_trip_without_private_paths() {
         let tmp = tempfile::tempdir().unwrap();
         let home = account(tmp.path());
-        let out = tmp.path().join("share.orkivo");
+        let out = tmp.path().join("share.zip");
         let h = home.to_str();
         export(
             ProviderKind::ClaudeCode,
@@ -404,7 +404,7 @@ mod tests {
         let manifest = r#"{"format":1,"skills":[{"name":"s","description":null}],"plugins":[]}"#;
         for (name, entries) in [
             (
-                "slip.orkivo",
+                "slip.zip",
                 vec![
                     (MANIFEST, manifest),
                     ("skills/s/SKILL.md", "x"),
@@ -412,7 +412,7 @@ mod tests {
                 ],
             ),
             (
-                "abs.orkivo",
+                "abs.zip",
                 vec![
                     (MANIFEST, manifest),
                     ("skills/s/SKILL.md", "x"),
@@ -420,19 +420,19 @@ mod tests {
                 ],
             ),
             (
-                "nomd.orkivo",
+                "nomd.zip",
                 vec![(MANIFEST, manifest), ("skills/s/a.md", "x")],
             ),
-            ("nomanifest.orkivo", vec![("skills/s/SKILL.md", "x")]),
+            ("nomanifest.zip", vec![("skills/s/SKILL.md", "x")]),
             (
-                "flag.orkivo",
+                "flag.zip",
                 vec![(
                     MANIFEST,
                     r#"{"format":1,"skills":[],"plugins":[{"id":"--evil","marketplaceSource":null}]}"#,
                 )],
             ),
             (
-                "future.orkivo",
+                "future.zip",
                 vec![(MANIFEST, r#"{"format":2,"skills":[],"plugins":[]}"#)],
             ),
         ] {
