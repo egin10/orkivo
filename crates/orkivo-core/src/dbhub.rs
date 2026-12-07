@@ -256,6 +256,7 @@ mod tests {
             targets: vec![],
         };
         let path = save(dir.path(), "db", "postgres://u:secret@h/d", &conn).unwrap();
+        assert!(path.is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

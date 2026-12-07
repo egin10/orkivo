@@ -940,7 +940,8 @@ mod tests {
         let e = env(Limits::default()).await;
         let p = profile(&e, "read _; stty size").await;
         let ev = Events::default();
-        let dir = e.dir.to_string_lossy().into_owned();
+        // Canonical: macOS temp dirs live under /var, a link to /private/var.
+        let dir = e.dir.canonicalize().unwrap().to_string_lossy().into_owned();
         let account = e
             .store
             .add_account(ProviderKind::ClaudeCode, "work", &dir)
