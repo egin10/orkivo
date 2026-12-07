@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { Bot, Circle, CircleAlert, Columns2, GitBranch, LoaderCircle, Play, Rows2, Square, Terminal as TerminalIcon, TriangleAlert, X } from "lucide-react";
 import { watchAgentActivity, type AgentStatus } from "@/agentActivity";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { StartWorkspaceSession, type SessionChoices, type SessionLaunch } from "@/SessionSetup";
 import { WorkspaceDrawers } from "@/WorkspaceDrawers";
 import { HistoryDrawer } from "@/components/ui/history-drawer";
@@ -448,6 +449,15 @@ export function SessionTerminal({
     setLayout((root) => root && replacePane(root, key, { type: "split", dir, ratio: 0.5, a: { type: "leaf", key }, b: { type: "leaf", key: next } }));
     setSelectedPane(next);
   };
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  const askClosePane = (key: string) => { setMenu(null); setConfirm({
+    title: "Close this terminal pane?", description: "The shell in this pane and anything running in it are ended.",
+    action: "Close pane", run: () => closePane(key),
+  }); };
+  const askStop = (sid: string) => { setMenu(null); setConfirm({
+    title: "Stop the agent?", description: "The agent session ends; unsaved work in its conversation is lost. Its history stays in Session History.",
+    action: "Stop agent", run: () => stop(sid),
+  }); };
   const closePane = (key: string) => {
     setMenu(null);
     if (key === MAIN) return;
@@ -508,13 +518,13 @@ export function SessionTerminal({
                 <Button variant="ghost" size="icon" aria-label="Split terminal down"
                   title="Split down (or right-click a pane)" onClick={() => void splitPane(selectedPane, "down")}><Rows2 /></Button>
                 {selectedPane !== MAIN && shellEl(selectedPane) && <Button variant="ghost" size="icon" aria-label="Close split pane"
-                  title="Close split pane" onClick={() => closePane(selectedPane)}><X /></Button>}
+                  title="Close split pane" onClick={() => askClosePane(selectedPane)}><X /></Button>}
               </>}
               {host ? (
                 <span className="font-mono text-xs text-muted-foreground" title="Remote host (ssh)">ssh · {host.name}</span>
               ) : id ? (selectedPane === MAIN || !shellEl(selectedPane)) && (
                 // Stop belongs to the agent: shown only while the agent pane is the active one.
-                <Button variant="destructive" size="icon" aria-label="Stop" title="Stop session" onClick={() => stop(id)}>
+                <Button variant="destructive" size="icon" aria-label="Stop" title="Stop session" onClick={() => askStop(id)}>
                   <Square />
                 </Button>
               ) : (
@@ -582,13 +592,14 @@ export function SessionTerminal({
               </div>,
               shell.el, shell.key,
             ))}
+            <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
             {menu && (
               <PaneMenu x={menu.x} y={menu.y} main={menu.key === MAIN} onClose={() => setMenu(null)}
                 onSplit={(dir) => void splitPane(menu.key, dir)}
                 onRemove={() => {
                   // The agent terminal closes by stopping its session; shell panes just close.
-                  if (menu.key === MAIN) { setMenu(null); if (id) stop(id); }
-                  else closePane(menu.key);
+                  if (menu.key === MAIN) { setMenu(null); if (id) askStop(id); }
+                  else askClosePane(menu.key);
                 }} />
             )}
             {!layout && !restoring && status !== "STARTING" && (

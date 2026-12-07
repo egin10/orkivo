@@ -856,6 +856,7 @@ test("workspace session modal preselects the default account and model and launc
   expect(screen.getByRole("button", { name: "History" })).toBeVisible();
   await waitFor(() => expect(calls).toContainEqual({ cmd: "resize_session", args: { id: "s9", rows: 20, cols: 80 } }));
   await user.click(await screen.findByRole("button", { name: "Stop" }));
+  await user.click(await screen.findByRole("button", { name: "Stop agent" }));
   expect(calls.find((call) => call.cmd === "stop_session")?.args).toEqual({ id: "s9" });
 });
 
@@ -914,6 +915,8 @@ test("a start request for another workspace never interrupts the running session
   await waitFor(() => expect(calls.find((call) => call.cmd === "start_session")?.args).toMatchObject({ workspaceId: "w2" }));
   await user.click(await screen.findByRole("tab", { name: "Claude Code · Repo" }));
   await user.click(screen.getByRole("button", { name: /Stop/ }));
+  expect(calls.some((c) => c.cmd === "stop_session")).toBe(false); // asks first
+  await user.click(await screen.findByRole("button", { name: "Stop agent" }));
   expect(calls.find((c) => c.cmd === "stop_session")?.args).toEqual({ id: "s2" });
 
   const attach = calls.find((c) => c.cmd === "attach_session")!.args as { onEvent: { onmessage: (m: unknown) => void } };
@@ -1015,6 +1018,8 @@ test("splits open new shells in the selected pane's folder, also from the right-
   expect(divider).toHaveAttribute("aria-valuenow", "55");
 
   await user.click(screen.getByRole("button", { name: "Close split pane" }));
+  expect(screen.getByRole("alertdialog", { name: "Close this terminal pane?" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Close pane" }));
   await waitFor(() => expect(screen.getAllByRole("region", { name: "Split terminal pane" })).toHaveLength(1));
   expect(calls).toContainEqual({ cmd: "stop_session", args: { id: "shell-2" } });
   expect(calls.filter((call) => call.cmd === "attach_session")).toHaveLength(1);

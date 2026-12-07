@@ -293,6 +293,7 @@ test("chat tabs keep drafts separate and closing a tab does not delete history",
   await user.click(screen.getByRole("tab", { name: "New chat" }));
   expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Draft two");
   await user.click(screen.getByRole("button", { name: "Close chat tab" }));
+  await user.click(await screen.findByRole("button", { name: "Close tab" }));
   expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Draft one");
   expect(calls.some((call) => call.cmd === "delete_conversation")).toBe(false);
 });

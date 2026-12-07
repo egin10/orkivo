@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { ProviderIcon } from "@/Agents";
 import { Chat } from "@/Chat";
 import { api, type SshHost } from "@/ipc";
@@ -130,6 +131,7 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
     setSelected(key);
   };
 
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const close = () => {
     if (!tab || shownSlots.length < 2 || paneBusy(tab.key)) return;
     const index = shownSlots.indexOf(tab);
@@ -192,8 +194,14 @@ export function Workbench({ kind, visible, request, focusKey, onNavigate, onLive
           </Tabs.List>
           <Button variant="outline" size="icon" aria-label={`Add ${kind} tab`} disabled={!restored} onClick={add}><Plus aria-hidden /></Button>
           {shownSlots.length > 1 && (
-            <Button variant="ghost" size="icon" aria-label={`Close ${kind} tab`} disabled={paneBusy(selected)} onClick={close}><X aria-hidden /></Button>
+            <Button variant="ghost" size="icon" aria-label={`Close ${kind} tab`} disabled={paneBusy(selected)}
+              onClick={() => setConfirm({
+                title: `Close this ${kind} tab?`,
+                description: "Its shells are closed. Stop a running agent first; this tab cannot be closed while one runs.",
+                action: "Close tab", run: close,
+              })}><X aria-hidden /></Button>
           )}
+          <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
           {kind === "terminal" && <div className="ml-auto shrink-0"><SessionHistory liveIds={Object.values(live).map((session) => session.id)} /></div>}
         </div>
         {restored && slots.map((slot) => {

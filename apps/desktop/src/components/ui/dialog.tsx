@@ -35,4 +35,25 @@ function AlertDialogContent({ title, description, children }: ContentProps) {
   )
 }
 
-export { Dialog, AlertDialog, DialogContent, AlertDialogContent }
+/** Asks before a destructive action; `request` holds what to confirm, null when closed. */
+function ConfirmDialog({ request, onCancel }: {
+  request: { title: string; description: ReactNode; action: string; run: () => void } | null
+  onCancel: () => void
+}) {
+  return (
+    <AlertDialog.Root open={!!request} onOpenChange={(open) => { if (!open) onCancel() }}>
+      {request && (
+        <AlertDialogContent title={request.title} description={request.description}>
+          <div className="flex justify-end gap-2">
+            <AlertDialog.Close className="inline-flex h-8 items-center rounded-md px-3 text-sm hover:bg-muted">Cancel</AlertDialog.Close>
+            <button type="button" autoFocus className="inline-flex h-8 items-center rounded-md bg-destructive px-3 text-sm font-medium text-white"
+              onClick={() => { request.run(); onCancel() }}>{request.action}</button>
+          </div>
+        </AlertDialogContent>
+      )}
+    </AlertDialog.Root>
+  )
+}
+
+export type ConfirmRequest = { title: string; description: ReactNode; action: string; run: () => void }
+export { Dialog, AlertDialog, DialogContent, AlertDialogContent, ConfirmDialog }
