@@ -23,9 +23,10 @@ Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agen
 | **Terminals** | Tabs per space (this computer or an SSH host), nested splits, drag-to-resize panes and right-click actions. Shells re-attach after a reload. |
 | **Agents** | Start Claude Code or Codex beside your shell. The sidebar groups agents by Working, Asking and Idle and notifies you when a turn finishes. |
 | **Accounts** | Several Claude Code and Codex accounts, each signed in through the provider's own CLI. Models are listed by the provider. |
-| **Code review** | Files and Changes drawers with search and a VS Code style file and diff viewer that follow the selected pane's folder. |
+| **Files** | Files and Changes drawers that follow the selected pane's folder: VS Code style file and diff viewer, file-type icons, previews for HTML, images and PDFs, archive listings, and Open with default app for office, audio and video files. |
 | **Usage** | Per-account limits on the Overview as progress bars with reset times. |
-| **Extensions** | Installed Plugins and Skills grouped by provider and account. |
+| **Extensions** | Installed Plugins and Skills grouped by provider and account. Update plugins, and share Skills and plugins as `.orkivo` packages that others import into the profiles they choose. |
+| **Databases** | Give agents read-only access to PostgreSQL, MySQL, MariaDB, SQL Server or SQLite through [DBHub](https://github.com/bytebase/dbhub) (MCP), in the accounts you pick. |
 
 ## Quick start
 
@@ -98,11 +99,11 @@ In **Spaces**, use **Start agent**, pick the provider, account and model, and wo
 | Guide | Contents |
 |---|---|
 | [Install](docs/install.md) | Installers, unsigned build warnings, updates, uninstall and data locations |
-| [User guide](docs/guide.md) | Overview, Workspaces, Spaces, Search, Agents, Settings and account usage |
+| [User guide](docs/guide.md) | Overview, Workspaces, Databases, Spaces and Files, Search, Agents, Settings, sharing and account usage |
 | [Development](docs/development.md) | Repository layout, prerequisites, checks and the release process |
 | [Architecture](docs/ARCHITECTURE.md) | Core, IPC, session supervisor, storage and security boundaries |
 | [Roadmap](docs/ROADMAP.md) | Delivery sequence and acceptance gates |
-| [Decision records](docs/adr/README.md) | ADRs for stack, providers, sessions, updates and SSH spaces |
+| [Decision records](docs/adr/README.md) | ADRs for stack, providers, sessions, updates, SSH spaces and databases |
 
 ## Security & privacy
 
@@ -110,6 +111,9 @@ In **Spaces**, use **Start agent**, pick the provider, account and model, and wo
 - SSH hosts are saved as name, destination and port only. Your `ssh` handles keys, passwords and host verification.
 - The optional Anthropic API key lives in the system password store.
 - No telemetry. The update check reads public release metadata only.
+- Database connection strings stay in a private file on your computer (owner-only on Linux and macOS) and are never shown again or put on a command line.
+- Share packages hold Skills and plugin names only: no logins, keys or local paths. Imported plugins install only after you approve that they may run code.
+- HTML previews run in an isolated sandbox that cannot reach Orkivo; only files inside the workspace folder are served.
 - Selecting a workspace folder is not a sandbox: shells and agents run with your user's permissions.
 
 Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

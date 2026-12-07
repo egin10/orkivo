@@ -73,6 +73,17 @@ Builds are unsigned, so the system warns on first launch:
 
 Codex usage refresh and folder tracking for Branch, Files and Changes currently work on Linux only.
 
+## Optional tools
+
+Orkivo works without these; each one turns on a feature.
+
+| Tool | Enables |
+|---|---|
+| Claude Code and/or Codex CLI | Agents, accounts, Plugins and Skills |
+| Git | Branch label and the Changes drawer |
+| Node.js 22.5+ (`npx`) | Databases (DBHub) |
+| 7-Zip (`7zz`, `7z` or `7za` on PATH) | Listing 7z, rar, xz, iso and other archives (zip and tar.gz work without it) |
+
 ## Updates
 
 The page header shows the running version. At startup, Orkivo checks GitHub and displays a dismissible toast in the bottom-right corner when a newer stable release is available. Use **Check for updates** or **Open releases** from that toast. The check requests public release metadata and sends no workspace or provider data.
