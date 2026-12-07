@@ -13,6 +13,7 @@ pub mod provider;
 pub mod pty;
 pub mod secrets;
 pub mod session;
+pub mod share;
 pub mod ssh_hosts;
 pub mod storage;
 pub mod usage;

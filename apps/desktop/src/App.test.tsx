@@ -248,6 +248,15 @@ beforeEach(() => {
           { id: "lint@market", name: "lint", description: "Lints", marketplace: "market", installCount: 9 },
           { id: "docs@market", name: "docs", description: "Writes docs", marketplace: "market", installCount: 3 },
         ];
+      case "open_share_package":
+        return { path: "/tmp/shared.orkivo", preview: {
+          skills: [{ name: "tidy", description: "Tidies", files: ["SKILL.md"], bytes: 20, skillMd: "---\nname: tidy\n---" }],
+          plugins: [{ id: "docs@market", marketplaceSource: "o/market" }],
+        } };
+      case "import_share_package":
+        return "skill tidy: installed\nplugin docs@market: installed";
+      case "export_share_package":
+        return "/tmp/out.orkivo";
       case "change_plugin":
         return '{"ok":true}';
       case "plugin_details":
@@ -1140,4 +1149,35 @@ test("databases are added read-only by default after reviewing the commands, and
   expect(within(list).getByText("prod-db")).toBeVisible();
   expect(await screen.findByLabelText("2 DBHub connections")).toHaveTextContent("2");
   expect(document.body.textContent).not.toContain("s3cret");
+});
+
+test("plugins can be updated after approval, and share packages export and import into chosen profiles", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await openSettings("Plugins");
+  await user.click(await screen.findByRole("button", { name: "Update lint@market" }));
+  const dialog = screen.getByRole("alertdialog", { name: "Confirm plugin change" });
+  const update = within(dialog).getByRole("button", { name: "Update (1)" });
+  expect(update).toBeDisabled();
+  await user.click(within(dialog).getByRole("checkbox", { name: /may run code/ }));
+  await user.click(update);
+  await waitFor(() => expect(calls).toContainEqual({ cmd: "change_plugin", args: expect.objectContaining({ action: "update", pluginId: "lint@market", approveCode: true }) }));
+
+  await user.click(screen.getByRole("button", { name: "Share: export / import…" }));
+  await user.click(screen.getByRole("checkbox", { name: "lint@market" }));
+  await user.click(screen.getByRole("button", { name: "Export 1 item(s)…" }));
+  expect(await screen.findByText("Saved /tmp/out.orkivo")).toBeVisible();
+  expect(calls).toContainEqual({ cmd: "export_share_package", args: { provider: "claudeCode", accountId: "a1", skills: [], plugins: ["lint@market"] } });
+
+  await user.click(screen.getByRole("tab", { name: "Import" }));
+  await user.click(screen.getByRole("button", { name: "Open package…" }));
+  const contents = await screen.findByRole("region", { name: "Package contents" });
+  expect(contents).toHaveTextContent("marketplace: o/market");
+  await user.click(within(contents).getByRole("button", { name: "All accounts" }));
+  const go = within(contents).getByRole("button", { name: "Import into 2 profile(s)" });
+  expect(go).toBeDisabled(); // plugins need approval
+  await user.click(within(contents).getByRole("checkbox", { name: /may run code/ }));
+  await user.click(go);
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "import_share_package")).toHaveLength(2));
+  expect(calls).toContainEqual({ cmd: "import_share_package", args: { provider: "claudeCode", accountId: "a2", path: "/tmp/shared.orkivo", skills: ["tidy"], plugins: ["docs@market"], approveCode: true } });
 });

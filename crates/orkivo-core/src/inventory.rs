@@ -112,7 +112,7 @@ pub struct AvailablePlugin {
 }
 
 /// The account's home folder; `None` = the provider's own default (`~/.claude`).
-fn home(kind: ProviderKind, config_dir: Option<&str>) -> Result<PathBuf> {
+pub(crate) fn home(kind: ProviderKind, config_dir: Option<&str>) -> Result<PathBuf> {
     match config_dir {
         Some(d) => Ok(PathBuf::from(d)),
         None => {
@@ -220,7 +220,7 @@ pub async fn available(
 }
 
 /// `name@marketplace`-style id; never a flag.
-fn check_plugin_id(id: &str) -> Result<&str> {
+pub(crate) fn check_plugin_id(id: &str) -> Result<&str> {
     let ok = (1..=200).contains(&id.len())
         && !id.starts_with('-')
         && id
@@ -237,6 +237,8 @@ pub enum PluginAction {
     Uninstall,
     Enable,
     Disable,
+    /// Refreshes the plugin's marketplace, then updates the plugin to its latest version.
+    Update,
 }
 
 /// Install may download the plugin.
@@ -256,7 +258,11 @@ pub async fn change_plugin(
 ) -> Result<String> {
     require(kind, support(kind).installed)?;
     let id = check_plugin_id(plugin_id)?;
-    if matches!(action, PluginAction::Install | PluginAction::Enable) && !approve_code {
+    if matches!(
+        action,
+        PluginAction::Install | PluginAction::Enable | PluginAction::Update
+    ) && !approve_code
+    {
         return Err(Error::InvalidInput(
             "approve that this plugin may run code on this computer first".into(),
         ));
@@ -275,7 +281,21 @@ pub async fn change_plugin(
         ],
         PluginAction::Enable => &["plugin", "enable", id, "--scope", "user", "--json"],
         PluginAction::Disable => &["plugin", "disable", id, "--scope", "user", "--json"],
+        PluginAction::Update => &["plugin", "update", id, "--scope", "user", "--json"],
     };
+    if action == PluginAction::Update {
+        // Without a refresh the CLI compares against a stale catalog and finds nothing new.
+        let market = id.split_once('@').map(|(_, m)| m).unwrap_or_default();
+        run_cli(
+            store,
+            kind,
+            config_dir,
+            &["plugin", "marketplace", "update", market],
+            MAX_DETAILS,
+            CHANGE_TIMEOUT,
+        )
+        .await?;
+    }
     let out = run_cli(store, kind, config_dir, args, MAX_DETAILS, CHANGE_TIMEOUT).await?;
     Ok(String::from_utf8_lossy(&out).trim().to_owned())
 }
@@ -500,7 +520,7 @@ mod tests {
 }
 
 /// One `key: value` field of a SKILL.md YAML frontmatter, trimmed and bounded.
-fn frontmatter(head: &str, key: &str) -> Option<String> {
+pub(crate) fn frontmatter(head: &str, key: &str) -> Option<String> {
     head.strip_prefix("---")?
         .split("\n---")
         .next()?
@@ -535,7 +555,7 @@ pub struct SkillPreview {
 
 /// Regular files of a skill folder, relative paths. Symlinks and special files are refused so
 /// a copy can never reach outside the picked folder.
-fn skill_files(src: &Path) -> Result<(Vec<PathBuf>, u64)> {
+pub(crate) fn skill_files(src: &Path) -> Result<(Vec<PathBuf>, u64)> {
     let mut files = Vec::new();
     let mut bytes = 0u64;
     let mut stack = vec![PathBuf::new()];

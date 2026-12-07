@@ -12,6 +12,7 @@ import {
   type AvailablePlugin,
   type ExtensionSupport,
   type Inventory,
+  type OpenedPackage,
   type PluginAction,
   type ProviderKind,
   type Skill,
@@ -149,6 +150,152 @@ async function forEachTarget(profiles: Profile[], keys: string[], run: (key: str
   return out;
 }
 
+type Scope = ReturnType<typeof useScope>;
+
+/** Export chosen account Skills and plugins to a `.orkivo` file, or import one into chosen profiles. */
+function Share({ s }: { s: Scope }) {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<"export" | "import">("export");
+  const [skills, setSkills] = useState<string[]>([]);
+  const [plugins, setPlugins] = useState<string[]>([]);
+  const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pkg, setPkg] = useState<OpenedPackage | null>(null);
+  const [targets, setTargets] = useState<string[]>([]);
+  const [approve, setApprove] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<Outcome[] | null>(null);
+  const toggle = (list: string[], set: (v: string[]) => void, v: string) => set(list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+  const ownSkills = s.inv?.skills.filter((k) => k.source === "account" && !k.origin) ?? [];
+  const ownPlugins = s.inv?.plugins.filter((p) => p.scope === "user") ?? [];
+
+  const doExport = async () => {
+    setNote(null);
+    try {
+      const path = await api.exportSharePackage(s.provider, s.accountId, skills, plugins);
+      if (path) setNote({ ok: true, text: `Saved ${path}` });
+    } catch (e) {
+      setNote({ ok: false, text: errorMessage(e) });
+    }
+  };
+  const doOpen = async () => {
+    setNote(null);
+    setResults(null);
+    try {
+      const opened = await api.openSharePackage();
+      if (!opened) return;
+      setPkg(opened);
+      setSkills(opened.preview.skills.map((k) => k.name));
+      setPlugins(opened.preview.plugins.map((p) => p.id));
+      setTargets([s.selectedKey]);
+      setApprove(false);
+    } catch (e) {
+      setNote({ ok: false, text: errorMessage(e) });
+    }
+  };
+  const doImport = () => {
+    if (!pkg) return;
+    setBusy(true);
+    forEachTarget(s.profiles, targets, (k) => api.importSharePackage(s.provider, k || null, pkg.path, skills, plugins, approve))
+      .then(setResults)
+      .finally(() => (setBusy(false), s.refresh()));
+  };
+  const switchMode = (m: "export" | "import") => (setMode(m), setSkills([]), setPlugins([]), setPkg(null), setNote(null), setResults(null));
+
+  if (!open)
+    return <div><Button size="sm" variant="outline" onClick={() => setOpen(true)}>Share: export / import…</Button></div>;
+  return (
+    <Card className="shrink-0">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          Share Skills and plugins
+          <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setOpen(false)}>Close</Button>
+        </CardTitle>
+        <CardDescription>
+          A <code>.orkivo</code> file holds account Skills (their files) and plugin names with their public marketplace. It never holds logins, keys or local paths.
+        </CardDescription>
+        <div role="tablist" aria-label="Share" className="flex gap-1">
+          <Button role="tab" aria-selected={mode === "export"} size="sm" variant={mode === "export" ? "default" : "ghost"} onClick={() => switchMode("export")}>Export</Button>
+          <Button role="tab" aria-selected={mode === "import"} size="sm" variant={mode === "import" ? "default" : "ghost"} onClick={() => switchMode("import")}>Import</Button>
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 text-sm">
+        {mode === "export" && (
+          <>
+            <p className="text-xs text-muted-foreground">From the account selected above.</p>
+            <fieldset className="flex flex-col gap-1">
+              <legend className="mb-1 font-medium">Skills ({ownSkills.length})</legend>
+              {ownSkills.length === 0 && <p className="text-xs text-muted-foreground">No account Skills.</p>}
+              {ownSkills.map((k) => (
+                <label key={k.name} className="flex items-center gap-2">
+                  <input type="checkbox" checked={skills.includes(k.name)} onChange={() => toggle(skills, setSkills, k.name)} />
+                  <span className="font-mono">{k.name}</span>
+                </label>
+              ))}
+            </fieldset>
+            <fieldset className="flex flex-col gap-1">
+              <legend className="mb-1 font-medium">Plugins ({ownPlugins.length})</legend>
+              {ownPlugins.length === 0 && <p className="text-xs text-muted-foreground">No user-scope plugins.</p>}
+              {ownPlugins.map((p) => (
+                <label key={p.id} className="flex items-center gap-2">
+                  <input type="checkbox" checked={plugins.includes(p.id)} onChange={() => toggle(plugins, setPlugins, p.id)} />
+                  <span className="font-mono">{p.id}</span>
+                </label>
+              ))}
+            </fieldset>
+            <div><Button size="sm" disabled={!skills.length && !plugins.length} onClick={() => void doExport()}>Export {skills.length + plugins.length} item(s)…</Button></div>
+          </>
+        )}
+        {mode === "import" && (
+          <>
+            <div><Button size="sm" variant="outline" onClick={() => void doOpen()}>Open package…</Button></div>
+            {pkg && (
+              <section aria-label="Package contents" className="flex flex-col gap-2">
+                <p className="font-mono text-xs text-muted-foreground">{pkg.path}</p>
+                {pkg.preview.skills.map((k) => (
+                  <details key={k.name} className="border-2 p-2">
+                    <summary className="flex items-center gap-2">
+                      <input type="checkbox" aria-label={`Import skill ${k.name}`} checked={skills.includes(k.name)} onChange={() => toggle(skills, setSkills, k.name)} />
+                      Skill <span className="font-mono">{k.name}</span>
+                      <span className="text-xs text-muted-foreground">{k.files.length} files · {k.bytes.toLocaleString()} bytes</span>
+                    </summary>
+                    {k.description && <p className="mt-1 text-xs">{k.description}</p>}
+                    <pre className="mt-1 max-h-48 overflow-auto bg-muted p-2 text-xs whitespace-pre-wrap">{k.skillMd}</pre>
+                    <p className="text-xs text-muted-foreground">{k.files.join(", ")}</p>
+                  </details>
+                ))}
+                {pkg.preview.plugins.map((p) => (
+                  <label key={p.id} className="flex items-center gap-2 border-2 p-2">
+                    <input type="checkbox" checked={plugins.includes(p.id)} onChange={() => toggle(plugins, setPlugins, p.id)} />
+                    Plugin <span className="font-mono">{p.id}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {p.marketplaceSource ? `marketplace: ${p.marketplaceSource}` : "its marketplace must already be added in the account"}
+                    </span>
+                  </label>
+                ))}
+                <Targets profiles={s.profiles} value={targets} onChange={setTargets} note={() => null} />
+                <p className="text-xs text-muted-foreground">Existing Skills with the same name are never replaced; they are reported and skipped.</p>
+                {plugins.length > 0 && (
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
+                    I understand these plugins may run code on this computer (hooks, MCP servers), and their marketplaces may be added.
+                  </label>
+                )}
+                <div>
+                  <Button size="sm" disabled={busy || !targets.length || (!skills.length && !plugins.length) || (plugins.length > 0 && !approve)} onClick={doImport}>
+                    {busy ? "Importing…" : `Import into ${targets.length} profile(s)`}
+                  </Button>
+                </div>
+              </section>
+            )}
+            {results && <Outcomes list={results} />}
+          </>
+        )}
+        {note && <p role={note.ok ? "status" : "alert"} className={note.ok ? "text-xs" : "text-xs text-destructive"}>{note.text}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
 const matches = (q: string, ...texts: (string | null | undefined)[]) =>
   !q || texts.some((t) => t?.toLowerCase().includes(q.toLowerCase()));
 
@@ -194,7 +341,7 @@ export function Plugins() {
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Outcome[] | null>(null);
   const ask = (action: PluginAction, id: string, to = [s.selectedKey]) => (setPending({ action, id }), setTargets(to), setApprove(false), setResults(null));
-  const runsCode = pending?.action === "install" || pending?.action === "enable";
+  const runsCode = pending?.action === "install" || pending?.action === "enable" || pending?.action === "update";
   const pluginIn = (key: string, id: string) => {
     const i = s.all[key];
     return typeof i === "object" ? i.plugins.find((p) => p.id === id) : undefined;
@@ -218,7 +365,7 @@ export function Plugins() {
       .then(setResults)
       .finally(() => (setBusy(false), setPending(null), s.refresh()));
   };
-  const VERB: Record<PluginAction, string> = { install: "Install", uninstall: "Remove", enable: "Enable", disable: "Disable" };
+  const VERB: Record<PluginAction, string> = { install: "Install", uninstall: "Remove", enable: "Enable", disable: "Disable", update: "Update" };
   const confirmPanel = pending && (
     <div role="alertdialog" aria-label="Confirm plugin change" className="flex flex-col gap-2 border-2 border-warning bg-card p-3">
       <p>
@@ -251,6 +398,7 @@ export function Plugins() {
       {s.bar}
       {s.notYet("plugins", s.support?.installed)}
       {s.support?.installed === "supported" && s.error && <p role="alert" className="text-sm text-destructive">{s.error}</p>}
+      {s.support?.installed === "supported" && <Share s={s} />}
       {s.support?.installed === "supported" && (
         <Card className="min-h-0 flex-1">
           <CardHeader className="shrink-0">
@@ -296,6 +444,7 @@ export function Plugins() {
                               <Button size="sm" variant="outline" disabled={!!pending} onClick={() => ask(p.enabled ? "disable" : "enable", p.id)}>
                                 {p.enabled ? "Disable" : "Enable"}
                               </Button>
+                              <Button size="sm" variant="outline" aria-label={`Update ${p.id}`} title="Get the latest version from its marketplace" disabled={!!pending} onClick={() => ask("update", p.id)}>Update</Button>
                               <Button size="sm" variant="ghost" aria-label={`Remove ${p.id}`} disabled={!!pending} onClick={() => ask("uninstall", p.id)}>Remove</Button>
                             </>
                           )}
@@ -471,6 +620,7 @@ export function Skills() {
       {s.inv && <Input aria-label="Search skills" placeholder="Search Skills" value={q} onChange={(e) => setQ(e.target.value)} />}
       {s.support?.skills === "supported" && !s.inv && !s.error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {s.support?.skills === "supported" && <InstallSkill s={s} />}
+      {s.support?.skills === "supported" && <Share s={s} />}
       <div role="region" aria-label="Skill results" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
         {s.inv && SOURCES.map((src) => {
           const list = shown.filter((k) => k.source === src.key);

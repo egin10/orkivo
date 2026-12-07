@@ -689,6 +689,134 @@ async fn preview_skill(source_dir: String) -> R<inventory::SkillPreview> {
         .map_err(Into::into)
 }
 
+/// Saves a share package with the chosen account Skills and plugins; None if the user cancels.
+#[tauri::command]
+async fn export_share_package(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    skills: Vec<String>,
+    plugins: Vec<String>,
+) -> R<Option<String>> {
+    if skills.is_empty() && plugins.is_empty() {
+        return Err(orkivo_core::Error::InvalidInput(
+            "Choose at least one skill or plugin.".into(),
+        )
+        .into());
+    }
+    let home = account_home(&store, provider, account_id).await?;
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Export Skills and plugins")
+        .set_file_name("shared.orkivo")
+        .add_filter("Orkivo package", &["orkivo"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let mut out = file.path().to_path_buf();
+    if out.extension().is_none_or(|e| e != "orkivo") {
+        out.set_extension("orkivo");
+    }
+    let shown = out.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        orkivo_core::share::export(provider, home.as_deref(), &skills, &plugins, &out)
+    })
+    .await
+    .map_err(|_| orkivo_core::Error::Io("export task failed".into()))??;
+    Ok(Some(shown))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedPackage {
+    path: String,
+    preview: orkivo_core::share::PackagePreview,
+}
+
+/// Picks a share package and returns what it holds, for review; nothing is installed.
+#[tauri::command]
+async fn open_share_package() -> R<Option<OpenedPackage>> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Import Skills and plugins")
+        .add_filter("Orkivo package", &["orkivo"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let path = file.path().to_path_buf();
+    let preview = tauri::async_runtime::spawn_blocking({
+        let path = path.clone();
+        move || orkivo_core::share::preview(&path)
+    })
+    .await
+    .map_err(|_| orkivo_core::Error::Io("package task failed".into()))??;
+    Ok(Some(OpenedPackage {
+        path: path.to_string_lossy().into_owned(),
+        preview,
+    }))
+}
+
+/// Imports the chosen items of a package into one account. Skills never overwrite; plugins need
+/// `approve_code`. Returns a line per item; fails if any item failed.
+#[tauri::command]
+async fn import_share_package(
+    store: State<'_, Store>,
+    provider: ProviderKind,
+    account_id: Option<String>,
+    path: String,
+    skills: Vec<String>,
+    plugins: Vec<String>,
+    approve_code: bool,
+) -> R<String> {
+    let path = std::path::PathBuf::from(path);
+    if path.extension().is_none_or(|e| e != "orkivo") || !path.is_file() {
+        return Err(orkivo_core::Error::InvalidInput("Pick an .orkivo package.".into()).into());
+    }
+    let home = account_home(&store, provider, account_id).await?;
+    let preview = {
+        let path = path.clone();
+        tauri::async_runtime::spawn_blocking(move || orkivo_core::share::preview(&path))
+            .await
+            .map_err(|_| orkivo_core::Error::Io("package task failed".into()))??
+    };
+    let mut lines = Vec::new();
+    let mut failed = false;
+    for name in skills {
+        let (home, path, n) = (home.clone(), path.clone(), name.clone());
+        let r = tauri::async_runtime::spawn_blocking(move || {
+            orkivo_core::share::import_skill(provider, home.as_deref(), &path, &n)
+        })
+        .await
+        .map_err(|_| orkivo_core::Error::Io("import task failed".into()))?;
+        failed |= r.is_err();
+        lines.push(match r {
+            Ok(()) => format!("skill {name}: installed"),
+            Err(e) => format!("skill {name}: {e}"),
+        });
+    }
+    for id in plugins {
+        let Some(p) = preview.plugins.iter().find(|p| p.id == id) else {
+            failed = true;
+            lines.push(format!("plugin {id}: not in this package"));
+            continue;
+        };
+        let r =
+            orkivo_core::share::import_plugin(&store, provider, home.as_deref(), p, approve_code)
+                .await;
+        failed |= r.is_err();
+        lines.push(match r {
+            Ok(_) => format!("plugin {id}: installed"),
+            Err(e) => format!("plugin {id}: {e}"),
+        });
+    }
+    if failed {
+        return Err(orkivo_core::Error::InvalidInput(lines.join("\n")).into());
+    }
+    Ok(lines.join("\n"))
+}
+
 /// Copies a skill folder into one account; never overwrites an existing skill.
 #[tauri::command]
 async fn install_skill(
@@ -1572,6 +1700,9 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         change_plugin,
         preview_skill,
         install_skill,
+        export_share_package,
+        open_share_package,
+        import_share_package,
         set_default_account,
         set_account_model,
         list_workspaces,

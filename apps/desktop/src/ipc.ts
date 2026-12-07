@@ -118,7 +118,14 @@ export interface SkillPreview {
   bytes: number;
   skillMd: string;
 }
-export type PluginAction = "install" | "uninstall" | "enable" | "disable";
+export interface OpenedPackage {
+  path: string;
+  preview: {
+    skills: { name: string; description: string | null; files: string[]; bytes: number; skillMd: string }[];
+    plugins: { id: string; marketplaceSource: string | null }[];
+  };
+}
+export type PluginAction = "install" | "uninstall" | "enable" | "disable" | "update";
 export interface AvailablePlugin {
   id: string;
   name: string;
@@ -390,6 +397,13 @@ export const api = {
   /** Changes one plugin in one account (user scope). Install/enable need `approveCode`. */
   changePlugin: (provider: ProviderKind, accountId: string | null, action: PluginAction, pluginId: string, approveCode: boolean) =>
     invoke<string>("change_plugin", { provider, accountId, action, pluginId, approveCode }),
+  /** Saves a share package (dialog); null if cancelled. */
+  exportSharePackage: (provider: ProviderKind, accountId: string | null, skills: string[], plugins: string[]) =>
+    invoke<string | null>("export_share_package", { provider, accountId, skills, plugins }),
+  /** Picks a package and returns its contents for review; null if cancelled. */
+  openSharePackage: () => invoke<OpenedPackage | null>("open_share_package"),
+  importSharePackage: (provider: ProviderKind, accountId: string | null, path: string, skills: string[], plugins: string[], approveCode: boolean) =>
+    invoke<string>("import_share_package", { provider, accountId, path, skills, plugins, approveCode }),
   previewSkill: (sourceDir: string) => invoke<SkillPreview>("preview_skill", { sourceDir }),
   /** Copies a skill folder into one account; refuses if the account already has a skill with that name. */
   installSkill: (provider: ProviderKind, accountId: string | null, sourceDir: string) =>
