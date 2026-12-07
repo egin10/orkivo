@@ -80,6 +80,11 @@ export interface DbhubConnection {
   readonly: boolean;
   targets: DbhubTarget[];
 }
+/** A connection from an export file; the password reads PASSWORD. */
+export interface DbhubShared {
+  name: string;
+  dsn: string;
+}
 export interface DbhubOutcome {
   target: DbhubTarget;
   ok: boolean;
@@ -158,6 +163,8 @@ export interface LaunchOptions {
   accountId?: string;
   configDir?: string;
   model?: string;
+  /** Absolute folder to start in instead of the workspace folder. */
+  cwd?: string;
 }
 
 export type SessionState =
@@ -382,8 +389,12 @@ export const api = {
   dbhubList: () => invoke<DbhubConnection[]>("dbhub_list"),
   /** Commands that would run; they carry the config file path, never the DSN. */
   dbhubPreview: (name: string, targets: DbhubTarget[]) => invoke<string[]>("dbhub_preview", { name, targets }),
-  dbhubAdd: (name: string, dsn: string, readonly: boolean, targets: DbhubTarget[]) =>
-    invoke<DbhubOutcome[]>("dbhub_add", { name, dsn, readonly, targets }),
+  /** Always read-only. */
+  dbhubAdd: (name: string, dsn: string, targets: DbhubTarget[]) =>
+    invoke<DbhubOutcome[]>("dbhub_add", { name, dsn, targets }),
+  /** Saved path, or null when the dialog was cancelled. Passwords are removed. */
+  dbhubExport: (names: string[]) => invoke<string | null>("dbhub_export", { names }),
+  dbhubOpenImport: () => invoke<DbhubShared[] | null>("dbhub_open_import"),
   dbhubRemove: (name: string) => invoke<DbhubOutcome[]>("dbhub_remove", { name }),
   /** `configDir` null creates a new empty folder in Orkivo's data folder. */
   addAccount: (provider: ProviderKind, name: string, configDir: string | null) =>
@@ -461,6 +472,8 @@ export const api = {
   stopOrphanShells: (keep: string[]) => invoke<number>("stop_orphan_shells", { keep }),
   sessionBranch: (id: string) => invoke<string | null>("session_branch", { id }),
   sessionCwd: (id: string) => invoke<string>("session_cwd", { id }),
+  /** Types `cd` into a shell pane; returns the folder (must exist). */
+  sessionCd: (id: string, dir: string) => invoke<string>("session_cd", { id, dir }),
   workspaceBranch: (workspaceId: string) => invoke<string | null>("workspace_branch", { workspaceId }),
   writeSessionInput: (id: string, data: string) => invoke<void>("write_session_input", { id, data }),
   resizeSession: (id: string, rows: number, cols: number) =>

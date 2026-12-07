@@ -100,6 +100,7 @@ function ResizeHandle({ label, value, min, max, onChange }: {
 type Source = { workspace: Workspace; sessionId?: string; title: string };
 
 /** Copied file or folder, shared by every Files drawer so it can be pasted into another workspace. */
+type MenuItem = { label: string; run: () => void; danger?: boolean; disabled?: boolean };
 let clipboard: { workspaceId: string; sessionId?: string; path: string; name: string } | null = null;
 
 type EntryMenu = { x: number; y: number; entry: { name: string; full: string; kind: string } | null };
@@ -242,7 +243,7 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
           <div role="menu" aria-label={menu.entry ? `Actions for ${menu.entry.name}` : "Folder actions"}
             className="fixed z-50 flex min-w-40 flex-col border-2 bg-popover p-1 text-sm shadow-md" style={{ left: menu.x, top: menu.y }}
             onKeyDown={(e) => { if (e.key === "Escape") setMenu(null); }}>
-            {[
+            {([
               !menu.entry && { label: "New file", run: () => (setMenu(null), setCreating({ directory: false, name: "" })) },
               !menu.entry && { label: "New folder", run: () => (setMenu(null), setCreating({ directory: true, name: "" })) },
               menu.entry && { label: "Copy", run: () => {
@@ -250,14 +251,16 @@ function Files({ workspace, sessionId, title, onAttach }: Source & { onAttach?: 
                 setClip(clipboard);
                 setMenu(null);
               } },
-              clipboard && (!menu.entry || menu.entry.kind === "directory") && {
-                label: `Paste ${clipboard.name}${menu.entry ? ` into ${menu.entry.name}` : ""}`,
-                run: () => paste(menu.entry ? menu.entry.full : path),
+              // On a folder: paste into it; on a file or empty space: paste beside it, in the listed folder.
+              {
+                label: !clipboard ? "Paste" : `Paste ${clipboard.name}${menu.entry?.kind === "directory" ? ` into ${menu.entry.name}` : ""}`,
+                run: () => paste(menu.entry?.kind === "directory" ? menu.entry.full : path),
+                disabled: !clipboard,
               },
               menu.entry && { label: "Delete…", run: () => askDelete(menu.entry!), danger: true },
-            ].filter((x): x is { label: string; run: () => void; danger?: boolean } => !!x).map((item, i) => (
-              <button key={item.label} role="menuitem" type="button" autoFocus={i === 0}
-                className={`px-2 py-1 text-left hover:bg-accent focus:bg-accent focus:outline-none ${item.danger ? "text-destructive" : ""}`}
+            ] as (MenuItem | false | null)[]).filter((x): x is MenuItem => !!x).map((item, i) => (
+              <button key={item.label} role="menuitem" type="button" autoFocus={i === 0} disabled={item.disabled}
+                className={`px-2 py-1 text-left hover:bg-accent focus:bg-accent focus:outline-none disabled:pointer-events-none disabled:opacity-50 ${item.danger ? "text-destructive" : ""}`}
                 onClick={item.run}>{item.label}</button>
             ))}
           </div>

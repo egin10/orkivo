@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEv
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
-import { Bot, Circle, CircleAlert, Columns2, GitBranch, LoaderCircle, Play, Rows2, Square, Terminal as TerminalIcon, TriangleAlert, X } from "lucide-react";
+import { Bot, ChevronRight, Circle, CircleAlert, Columns2, Folder, GitBranch, Pencil, LoaderCircle, Play, Rows2, Square, Terminal as TerminalIcon, TriangleAlert, X } from "lucide-react";
 import { watchAgentActivity, type AgentStatus } from "@/agentActivity";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
@@ -138,6 +138,7 @@ export function SessionTerminal({
   const [profiles, setProfiles] = useState<ConnectionProfile[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
   const [setupOpen, setSetupOpen] = useState(false);
+  const [setupDir, setSetupDir] = useState<string | null>(null);
   if (!visible && setupOpen) setSetupOpen(false);
   const startBtn = useRef<HTMLButtonElement>(null);
   const setupRef = useRef<HTMLElement>(null);
@@ -509,6 +510,8 @@ export function SessionTerminal({
     <div hidden={!visible} className="h-full min-h-0">
       <div className="flex h-full min-h-0 flex-col">
         <header aria-label="Session details" className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-b-2 border-border pb-2">
+          {layout && !host && <PathBar visible={visible} paneKey={selectedPane} sessionFor={sessionFor} sidTick={sidTick}
+            canNavigate={selectedPane !== MAIN && !!shellEl(selectedPane)} />}
           <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
               {!["RUNNING", "IDLE"].includes(badgeFor(status)) && status !== expiredStatus && <StateBadge state={badgeFor(status)} />}
               {layout && <>
@@ -528,7 +531,14 @@ export function SessionTerminal({
                   <Square />
                 </Button>
               ) : (
-                <Button ref={startBtn} size="icon" aria-label="Start agent" title="Start agent" onClick={() => setSetupOpen(true)}
+                <Button ref={startBtn} size="icon" aria-label="Start agent" title="Start agent" onClick={() => {
+                  // Default to the active pane's current folder; the dialog still offers the workspace folder.
+                  const sid = sessionFor(selectedPane);
+                  void (sid ? api.sessionCwd(sid).catch(() => null) : Promise.resolve(null)).then((dir) => {
+                    setSetupDir(dir);
+                    setSetupOpen(true);
+                  });
+                }}
                   disabled={restoring || !ready || status === "STARTING"}>
                   <Bot />
                 </Button>
@@ -569,7 +579,7 @@ export function SessionTerminal({
             )}
           </section>
           {setupOpen && (
-            <StartWorkspaceSession workspace={ws} workspaceOptions={withFolder} initialChoices={choices}
+            <StartWorkspaceSession workspace={ws} workspaceOptions={withFolder} initialChoices={choices} currentDir={setupDir}
               onClose={() => setSetupOpen(false)}
               onConfirmProvider={() => {
                 setSetupOpen(false);
@@ -852,6 +862,71 @@ function PaneMenu({ x, y, main, onSplit, onRemove, onClose }: {
         <X aria-hidden className="size-4" /> {main ? "Close terminal (stop session)" : "Close terminal"}
       </button>
     </div>
+  );
+}
+
+/** The selected pane's current folder, Explorer style: click a part, or type a path, to `cd` the shell there. */
+function PathBar({ visible, paneKey, sessionFor, sidTick, canNavigate }: {
+  visible: boolean;
+  paneKey: string;
+  sessionFor: (paneKey: string) => string | undefined;
+  sidTick: number;
+  /** Only a shell pane can be sent `cd`; the agent pane shows its folder read-only. */
+  canNavigate: boolean;
+}) {
+  const [dir, setDir] = useState<string | null>(null);
+  const [typing, setTyping] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const read = useCallback(() => {
+    const sid = sessionFor(paneKey);
+    // Follows the active pane: a pane with no process yet shows nothing.
+    return sid ? api.sessionCwd(sid).then(setDir, () => setDir(null)) : Promise.resolve().then(() => setDir(null));
+  }, [paneKey, sessionFor]);
+  useEffect(() => {
+    if (!visible) return;
+    void read();
+    const timer = window.setInterval(() => void read(), 2000);
+    return () => window.clearInterval(timer);
+  }, [visible, read, sidTick]);
+  if (!dir) return null;
+  const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(dir);
+  const sep = windows ? "\\" : "/";
+  const parts = dir.split(/[\\/]/).filter(Boolean);
+  // Each crumb's full path: "/a/b" on Unix, "C:\\a\\b" on Windows.
+  const pathAt = (i: number) => windows ? parts.slice(0, i + 1).join(sep) + (i === 0 ? sep : "") : `/${parts.slice(0, i + 1).join("/")}`;
+  const go = (target: string) => {
+    setTyping(null);
+    const sid = sessionFor(paneKey);
+    if (!sid || !target.trim()) return;
+    setError("");
+    void api.sessionCd(sid, target.trim()).then((now) => { setDir(now); window.setTimeout(() => void read(), 500); }, (e) => setError(errorMessage(e)));
+  };
+  if (typing !== null) {
+    return (
+      <form className="mr-auto min-w-0 flex-1" onSubmit={(e) => { e.preventDefault(); go(typing); }}>
+        <input autoFocus aria-label="Go to folder" value={typing} onChange={(e) => setTyping(e.target.value)}
+          onBlur={() => setTyping(null)} onKeyDown={(e) => { if (e.key === "Escape") setTyping(null); }}
+          className="w-full border bg-background px-2 py-0.5 font-mono text-xs" />
+      </form>
+    );
+  }
+  return (
+    <nav aria-label="Current folder" title={dir} className="mr-auto flex min-w-0 flex-1 items-center gap-0.5 border px-1 py-0.5 font-mono text-xs"
+      onDoubleClick={() => canNavigate && setTyping(dir)}>
+      <Folder aria-hidden className="mx-1 size-3.5 shrink-0" />
+      {!windows && <span className="text-muted-foreground">/</span>}
+      {parts.map((part, i) => (
+        <span key={i} className={`flex items-center ${i < parts.length - 2 ? "min-w-0 shrink" : "shrink-0"}`}>
+          {i > 0 && <ChevronRight aria-hidden className="size-3 shrink-0 text-muted-foreground" />}
+          <button type="button" disabled={!canNavigate || i === parts.length - 1} title={pathAt(i)}
+            className="truncate px-1 hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
+            onClick={() => go(pathAt(i))}>{part}</button>
+        </span>
+      ))}
+      {canNavigate && <button type="button" aria-label="Type a folder path" title="Type a folder path (or double-click)"
+        className="ml-auto shrink-0 px-1 hover:bg-accent" onClick={() => setTyping(dir)}><Pencil aria-hidden className="size-3" /></button>}
+      {error && <span role="alert" className="shrink-0 text-destructive">{error}</span>}
+    </nav>
   );
 }
 

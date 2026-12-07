@@ -1,8 +1,9 @@
 //! DBHub (bytebase/dbhub, MIT) database connections registered as an MCP server in provider accounts.
 //!
 //! The DSN (it may hold a password) is written only to a per-connection TOML file readable by the
-//! user alone; provider configs and the UI see the file path, never the DSN. Read-only is the default
-//! and is enforced by DBHub's `readonly` tool setting (a guardrail: use a read-only database user).
+//! user alone; provider configs and the UI see the file path, never the DSN. Every connection is
+//! read-only through DBHub's `readonly` tool setting (no DML or DDL; still use a read-only database
+//! user), and its description tells agents to explain each query and ask before slow ones.
 //! Registration goes through the provider's own `mcp add` / `mcp remove` commands (ADR 0019).
 
 use crate::inventory::run_cli;
@@ -84,14 +85,142 @@ fn toml_str(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-pub fn config_toml(name: &str, dsn: &str, readonly: bool) -> String {
+/// Shown to agents with the server's tools. shortcut: an instruction, not enforcement (only
+/// read-only is enforced); add a DBHub query timeout if agents ignore it.
+pub const AGENT_RULES: &str = "Read-only database: never run DML or DDL (INSERT, UPDATE, DELETE, MERGE, \
+CREATE, ALTER, DROP, TRUNCATE, GRANT, REVOKE). Before every execute_sql call: show the user the full SQL, \
+run explain_sql on it, and report the plan, estimated rows and cost, and an estimated run time. \
+If any query is estimated to take more than 10 seconds, ask the user and wait for approval before running it.";
+
+/// DBHub config: one source, `execute_sql` always read-only, plus `explain_sql` for query plans.
+pub fn config_toml(name: &str, dsn: &str) -> String {
     format!(
         "# Written by Orkivo. Holds the database connection string; keep it private.\n\
-         [[sources]]\nid = {id}\ndsn = {dsn}\n\n\
-         [[tools]]\nname = \"execute_sql\"\nsource = {id}\nreadonly = {readonly}\n",
+         [[sources]]\nid = {id}\ndsn = {dsn}\ndescription = {rules}\n\n\
+         [[tools]]\nname = \"execute_sql\"\nsource = {id}\nreadonly = true\n\n\
+         [[tools]]\nname = \"explain_sql\"\nsource = {id}\n",
         id = toml_str(name),
         dsn = toml_str(dsn),
+        rules = toml_str(AGENT_RULES),
     )
+}
+
+/// DSN from a config written by `config_toml`.
+pub fn read_dsn(dir: &Path, name: &str) -> Result<String> {
+    let text = std::fs::read_to_string(config_path(dir, check_name(name)?))
+        .map_err(|_| Error::NotFound)?;
+    let raw = text
+        .lines()
+        .find_map(|l| l.strip_prefix("dsn = \"")?.strip_suffix('"'))
+        .ok_or(Error::NotFound)?;
+    let (mut out, mut chars) = (String::new(), raw.chars());
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' {
+            chars.next().unwrap_or('\\')
+        } else {
+            c
+        });
+    }
+    Ok(out)
+}
+
+/// Rewrites older configs (read-write, or without the agent rules) to the current read-only one.
+pub fn upgrade(dir: &Path) -> Result<()> {
+    for mut conn in list(dir) {
+        let dsn = read_dsn(dir, &conn.name)?;
+        let current = std::fs::read_to_string(config_path(dir, &conn.name)).unwrap_or_default();
+        if !conn.readonly || current != config_toml(&conn.name, &dsn) {
+            conn.readonly = true;
+            save(dir, &conn.name.clone(), &dsn, &conn)?;
+        }
+    }
+    Ok(())
+}
+
+/// DSN with its password and secret query values replaced by `PASSWORD`, for sharing.
+pub fn redact(dsn: &str) -> String {
+    let Some((scheme, rest)) = dsn.split_once("://") else {
+        return dsn.to_owned();
+    };
+    let (rest, query) = rest
+        .split_once('?')
+        .map_or((rest, None), |(r, q)| (r, Some(q)));
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let authority = match authority.rsplit_once('@') {
+        Some((user, host)) if user.contains(':') => {
+            format!("{}:PASSWORD@{host}", user.split_once(':').unwrap().0)
+        }
+        _ => authority.to_owned(),
+    };
+    let slash = if rest.contains('/') { "/" } else { "" };
+    let mut out = format!("{scheme}://{authority}{slash}{path}");
+    if let Some(query) = query {
+        let secret = |k: &str| {
+            let k = k.to_ascii_lowercase();
+            ["pass", "pwd", "secret", "token", "key"]
+                .iter()
+                .any(|s| k.contains(s))
+        };
+        let parts: Vec<String> = query
+            .split('&')
+            .map(|kv| match kv.split_once('=') {
+                Some((k, _)) if secret(k) => format!("{k}=PASSWORD"),
+                _ => kv.to_owned(),
+            })
+            .collect();
+        out = format!("{out}?{}", parts.join("&"));
+    }
+    out
+}
+
+/// One connection in an export file: no accounts, password removed.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Shared {
+    pub name: String,
+    pub dsn: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ExportFile {
+    format: String,
+    connections: Vec<Shared>,
+}
+
+const EXPORT_FORMAT: &str = "orkivo-databases/1";
+const MAX_IMPORT: usize = 256 * 1024;
+
+pub fn export(dir: &Path, names: &[String]) -> Result<Vec<u8>> {
+    let connections = names
+        .iter()
+        .map(|n| {
+            Ok(Shared {
+                name: n.clone(),
+                dsn: redact(&read_dsn(dir, n)?),
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let file = ExportFile {
+        format: EXPORT_FORMAT.into(),
+        connections,
+    };
+    serde_json::to_vec_pretty(&file).map_err(|e| Error::Io(e.to_string()))
+}
+
+/// Validated connections from an export file.
+pub fn parse_import(bytes: &[u8]) -> Result<Vec<Shared>> {
+    let bad = || Error::InvalidInput("Not an Orkivo databases file.".into());
+    if bytes.len() > MAX_IMPORT {
+        return Err(bad());
+    }
+    let file: ExportFile = serde_json::from_slice(bytes).map_err(|_| bad())?;
+    if file.format != EXPORT_FORMAT || file.connections.len() > 200 {
+        return Err(bad());
+    }
+    for c in &file.connections {
+        check_name(&c.name)?;
+        engine(&c.dsn)?;
+    }
+    Ok(file.connections)
 }
 
 pub fn config_path(dir: &Path, name: &str) -> PathBuf {
@@ -146,10 +275,7 @@ pub fn save(dir: &Path, name: &str, dsn: &str, conn: &Connection) -> Result<Path
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(
-        &mut options.open(&path)?,
-        config_toml(name, dsn, conn.readonly).as_bytes(),
-    )?;
+    std::io::Write::write_all(&mut options.open(&path)?, config_toml(name, dsn).as_bytes())?;
     let meta = serde_json::to_vec_pretty(conn).map_err(|e| Error::Io(e.to_string()))?;
     std::fs::write(meta_path(dir, name), meta)?;
     Ok(path)
@@ -213,11 +339,66 @@ mod tests {
     }
 
     #[test]
-    fn toml_escapes_and_defaults_to_the_readonly_flag_given() {
-        let t = config_toml("db", r#"postgres://u:p"q\@h/d"#, true);
+    fn toml_escapes_and_is_always_read_only() {
+        let dsn = r#"postgres://u:p"q\@h/d"#;
+        let t = config_toml("db", dsn);
         assert!(t.contains(r#"dsn = "postgres://u:p\"q\\@h/d""#), "{t}");
-        assert!(t.contains("readonly = true"));
-        assert!(config_toml("db", "sqlite:///x", false).contains("readonly = false"));
+        assert!(t.contains("readonly = true") && !t.contains("readonly = false"));
+        assert!(t.contains("name = \"explain_sql\"") && t.contains("10 seconds"));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(config_path(dir.path(), "db"), &t).unwrap();
+        assert_eq!(read_dsn(dir.path(), "db").unwrap(), dsn);
+    }
+
+    #[test]
+    fn old_read_write_configs_are_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = Connection {
+            name: "db".into(),
+            engine: "sqlite".into(),
+            readonly: false,
+            targets: vec![],
+        };
+        save(dir.path(), "db", "sqlite:///x", &conn).unwrap();
+        let old = "[[sources]]\nid = \"db\"\ndsn = \"sqlite:///x\"\n\n[[tools]]\nname = \"execute_sql\"\nsource = \"db\"\nreadonly = false\n";
+        std::fs::write(config_path(dir.path(), "db"), old).unwrap();
+        upgrade(dir.path()).unwrap();
+        conn.readonly = true;
+        assert_eq!(list(dir.path()), vec![conn]);
+        assert_eq!(
+            std::fs::read_to_string(config_path(dir.path(), "db")).unwrap(),
+            config_toml("db", "sqlite:///x")
+        );
+    }
+
+    #[test]
+    fn exports_drop_passwords_and_imports_are_validated() {
+        assert_eq!(
+            redact("postgres://u:s3cret@h:5432/d?sslmode=require&password=x"),
+            "postgres://u:PASSWORD@h:5432/d?sslmode=require&password=PASSWORD"
+        );
+        assert_eq!(redact("mysql://u@h/d"), "mysql://u@h/d");
+        assert_eq!(redact("sqlite:///var/a.db"), "sqlite:///var/a.db");
+        let dir = tempfile::tempdir().unwrap();
+        let conn = Connection {
+            name: "db".into(),
+            engine: "postgres".into(),
+            readonly: true,
+            targets: vec![],
+        };
+        save(dir.path(), "db", "postgres://u:s3cret@h/d", &conn).unwrap();
+        let bytes = export(dir.path(), &["db".into()]).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("s3cret"));
+        assert_eq!(
+            parse_import(&bytes).unwrap(),
+            vec![Shared {
+                name: "db".into(),
+                dsn: "postgres://u:PASSWORD@h/d".into()
+            }]
+        );
+        assert!(parse_import(b"{}").is_err());
+        let evil = br#"{"format":"orkivo-databases/1","connections":[{"name":"x;rm","dsn":"postgres://h"}]}"#;
+        assert!(parse_import(evil).is_err());
     }
 
     #[test]

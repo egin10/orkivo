@@ -152,6 +152,8 @@ beforeEach(() => {
         return [{ path: "docs/note.md", status: " M" }];
       case "session_cwd":
         return "/repo/sub";
+      case "session_cd":
+        return (args as { dir: string }).dir;
       case "start_shell":
         return `shell-${calls.filter((c) => c.cmd === "start_shell").length}`;
       case "workspace_branch":
@@ -281,11 +283,15 @@ beforeEach(() => {
         return `orkivo-preview://localhost/t0k3n/${(args as { path: string }).path}`;
       case "dbhub_list":
         return dbhubConnections;
+      case "dbhub_export":
+        return "/home/u/orkivo-databases.json";
+      case "dbhub_open_import":
+        return [{ name: "shared-db", dsn: "postgres://ro:PASSWORD@db.example/app" }];
       case "dbhub_preview":
         return ["claude mcp add --scope user --transport stdio prod-db -- npx -y @bytebase/dbhub@latest --transport stdio --config /data/dbhub/prod-db.toml"];
       case "dbhub_add": {
-        const a = args as { name: string; readonly: boolean; targets: { provider: string; accountId: string | null }[] };
-        dbhubConnections = [...dbhubConnections, { name: a.name, engine: "postgres", readonly: a.readonly, targets: a.targets }];
+        const a = args as { name: string; targets: { provider: string; accountId: string | null }[] };
+        dbhubConnections = [...dbhubConnections, { name: a.name, engine: "postgres", readonly: true, targets: a.targets }];
         return a.targets.map((target) => ({ target, ok: true, message: "" }));
       }
       case "add_ssh_host": {
@@ -569,11 +575,21 @@ test("a new terminal tab opens a plain shell; starting an agent keeps the shell 
   const local = within(screen.getByRole("navigation", { name: "Main" })).getByRole("list", { name: "Terminals" });
   expect(await within(local).findByRole("button", { name: "sub" })).toHaveAttribute("aria-current", "true");
 
+  // The path bar shows the active shell's folder; clicking a parent folder sends `cd` to that shell.
+  const crumbs = await screen.findByRole("navigation", { name: "Current folder" });
+  expect(within(crumbs).getByRole("button", { name: "sub" })).toBeDisabled(); // the current folder
+  await user.click(within(crumbs).getByRole("button", { name: "repo" }));
+  expect(calls).toContainEqual({ cmd: "session_cd", args: { id: "shell-1", dir: "/repo" } });
+
   await user.click(screen.getByRole("button", { name: "Start agent" }));
   const dialog = await screen.findByRole("dialog", { name: "Start session" });
+  // The agent starts in the active terminal's folder by default; the workspace folder stays one click away.
+  expect(within(dialog).getByRole("radio", { name: /Current terminal folder/ })).toBeChecked();
+  expect(within(dialog).getByRole("radio", { name: "Workspace folder" })).not.toBeChecked();
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Start" })).toBeEnabled());
   await user.click(within(dialog).getByRole("button", { name: "Start" }));
   expect(await screen.findByRole("button", { name: "Stop" })).toBeVisible();
+  expect(calls.find((c) => c.cmd === "start_session")?.args).toMatchObject({ launch: { cwd: "/repo/sub" } });
   expect(screen.getByRole("region", { name: "Split terminal pane" })).toBeInTheDocument();
   expect(screen.getByRole("separator", { name: "Resize panes" })).toHaveAttribute("aria-orientation", "vertical");
   expect(calls.filter((c) => c.cmd === "start_shell")).toHaveLength(1);
@@ -944,6 +960,7 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   // Right-click: copy a folder, paste it, delete a file after confirming; create a file from the toolbar.
   const dialog = screen.getByRole("dialog", { name: "Workspace files" });
   fireEvent.contextMenu(await within(dialog).findByRole("button", { name: "docs" }));
+  expect(screen.getByRole("menuitem", { name: "Paste" })).toBeDisabled(); // nothing copied yet
   await user.click(screen.getByRole("menuitem", { name: "Copy" }));
   fireEvent.contextMenu(within(dialog).getByRole("button", { name: "docs" }));
   await user.click(screen.getByRole("menuitem", { name: "Paste docs into docs" }));
@@ -960,6 +977,10 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   expect(handle).toHaveAttribute("aria-valuenow", "176");
   await user.click(await screen.findByRole("button", { name: "docs" }));
   expect(await screen.findByText("note.md")).toBeVisible();
+  // Paste on a file puts the copy beside it, in the listed folder.
+  fireEvent.contextMenu(screen.getByText("note.md"));
+  await user.click(screen.getByRole("menuitem", { name: "Paste docs" }));
+  expect(calls).toContainEqual({ cmd: "copy_workspace_entry", args: expect.objectContaining({ fromPath: "docs", parent: "docs" }) });
   await user.type(screen.getByRole("searchbox", { name: "Search files" }), "zzz");
   expect(screen.getByText("No matches.")).toBeVisible();
   await user.clear(screen.getByRole("searchbox", { name: "Search files" }));
@@ -1147,12 +1168,12 @@ test("Skills: install a picked folder into chosen accounts", async () => {
   ]));
 });
 
-test("databases are added read-only by default after reviewing the commands, and the DSN is never echoed", async () => {
+test("databases are always added read-only after reviewing the commands, and the DSN is never echoed", async () => {
   const user = userEvent.setup();
   render(<App />);
   await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Databases" }));
   const form = screen.getByRole("form", { name: "Add database" });
-  expect(within(form).getByRole("checkbox", { name: /Read-only/ })).toBeChecked();
+  expect(within(form).queryByRole("checkbox", { name: /Read-only/ })).toBeNull();
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "prod-db");
   await user.type(within(form).getByLabelText(/Connection string/), "postgres://ro:s3cret@localhost/app");
   await user.click(within(form).getByRole("checkbox", { name: "Claude Code · default login" }));
@@ -1162,7 +1183,7 @@ test("databases are added read-only by default after reviewing the commands, and
   expect(calls.some((c) => c.cmd === "dbhub_add")).toBe(false);
   await user.click(within(review).getByRole("button", { name: "Add database" }));
   expect(calls.find((c) => c.cmd === "dbhub_add")?.args).toMatchObject({
-    name: "prod-db", dsn: "postgres://ro:s3cret@localhost/app", readonly: true,
+    name: "prod-db", dsn: "postgres://ro:s3cret@localhost/app",
     targets: [{ provider: "claudeCode", accountId: null }],
   });
   const list = await screen.findByRole("list", { name: "Database connections" });
@@ -1177,6 +1198,16 @@ test("databases are added read-only by default after reviewing the commands, and
   expect(within(list).getByText("prod-db")).toBeVisible();
   expect(await screen.findByLabelText("2 DBHub connections")).toHaveTextContent("2");
   expect(document.body.textContent).not.toContain("s3cret");
+  // Export sends every connection; import only fills the form for review.
+  await user.click(screen.getByRole("button", { name: "Export…" }));
+  expect(calls.find((c) => c.cmd === "dbhub_export")?.args).toEqual({ names: ["prod-db", "analytics"] });
+  expect(await screen.findByText(/passwords removed/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Import…" }));
+  const imported = await screen.findByRole("region", { name: "Imported connections" });
+  await user.click(within(imported).getByRole("button", { name: "Use shared-db" }));
+  expect(within(form).getByRole("textbox", { name: "Name" })).toHaveValue("shared-db");
+  expect(within(form).getByRole("textbox", { name: /Connection string/ })).toHaveValue("postgres://ro:PASSWORD@db.example/app");
+  expect(calls.filter((c) => c.cmd === "dbhub_add")).toHaveLength(2);
 });
 
 test("plugins can be updated after approval, and share packages export and import into chosen profiles", async () => {

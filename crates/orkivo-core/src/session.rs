@@ -82,6 +82,8 @@ struct Session {
     /// A split-pane shell (not in session history).
     shell: bool,
     launch_info: SessionLaunchInfo,
+    /// Last folder set through `cd`; the current folder where the OS does not expose it.
+    cd_hint: Mutex<Option<String>>,
     state: Mutex<SessionState>,
     input: SyncSender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
@@ -118,6 +120,25 @@ pub struct LaunchOptions {
     pub config_dir: Option<String>,
     /// Model alias or id passed as `--model`.
     pub model: Option<String>,
+    /// Existing absolute folder to start in instead of the workspace folder (e.g. a terminal's current folder).
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// `cd` for the pane's shell: cmd.exe on Windows, a POSIX shell elsewhere. Ctrl-U first clears a half-typed line.
+fn cd_command(dir: &str) -> Result<String> {
+    let bad = || Error::InvalidInput("this folder name cannot be typed safely".into());
+    if dir.contains(['\r', '\n', '\0']) {
+        return Err(bad());
+    }
+    if cfg!(windows) {
+        // Inside quotes cmd.exe still expands %VAR% and !VAR!; refuse instead of escaping.
+        if dir.contains(['"', '%', '!', '^']) {
+            return Err(bad());
+        }
+        return Ok(format!("cd /d \"{dir}\"\r"));
+    }
+    Ok(format!("\u{15}cd -- '{}'\r", dir.replace('\'', r"'\''")))
 }
 
 /// A model alias or id safe to pass as one `--model` argument.
@@ -230,7 +251,12 @@ impl Supervisor {
         let root = ws
             .root_path
             .ok_or_else(|| Error::InvalidInput("workspace has no folder".into()))?;
-        let cwd = validate_dir(&root)?;
+        let cwd = validate_dir(
+            opts.cwd
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .unwrap_or(&root),
+        )?;
         let profile = self.store.get_profile(profile_id).await?;
         let kind = ProviderKind::parse(&profile.provider_kind)
             .ok_or_else(|| Error::Storage("unknown provider kind".into()))?;
@@ -405,7 +431,24 @@ impl Supervisor {
         {
             return Ok(dir.to_string_lossy().into_owned());
         }
-        Ok(s.launch_info.workspace_folder.clone())
+        let hint = s.cd_hint.lock().unwrap().clone();
+        Ok(hint.unwrap_or_else(|| s.launch_info.workspace_folder.clone()))
+    }
+
+    /// Types a `cd` to an existing folder into a shell pane (not an agent) and returns the folder.
+    pub fn cd(&self, id: &str, dir: &str) -> Result<String> {
+        let s = self.get(id)?;
+        if !s.shell {
+            return Err(Error::InvalidInput(
+                "only a shell pane can change folder".into(),
+            ));
+        }
+        let dir = validate_dir(dir)?.to_string_lossy().into_owned();
+        // Windows canonical paths carry a `\\?\` prefix that shells and users do not expect.
+        let dir = dir.strip_prefix(r"\\?\").map_or(dir.clone(), str::to_owned);
+        self.write(id, cd_command(&dir)?.as_bytes())?;
+        *s.cd_hint.lock().unwrap() = Some(dir.clone());
+        Ok(dir)
     }
 
     fn launch(
@@ -429,6 +472,7 @@ impl Supervisor {
             id: id.clone(),
             shell,
             launch_info,
+            cd_hint: Mutex::new(None),
             state: Mutex::new(SessionState::Running),
             input: in_tx,
             #[cfg(unix)]
@@ -935,6 +979,52 @@ mod tests {
         ev.wait_for("exit", |ev| ev.exit().is_some()).await;
     }
 
+    #[test]
+    fn cd_commands_are_quoted() {
+        #[cfg(unix)]
+        assert_eq!(
+            cd_command("/a/it's").unwrap(),
+            "\u{15}cd -- '/a/it'\\''s'\r"
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(cd_command(r"C:\a b").unwrap(), "cd /d \"C:\\a b\"\r");
+            assert!(cd_command(r"C:\%PATH%").is_err());
+        }
+        assert!(cd_command("/a\nrm").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn agent_starts_in_a_chosen_folder_instead_of_the_workspace() {
+        let e = env(Limits::default()).await;
+        let p = profile(&e, "read _").await;
+        let sub = e.dir.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let opts = LaunchOptions {
+            cwd: Some(sub.to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        let rec = e
+            .sup
+            .start_with(&e.ws, &p, &opts, 24, 80, Events::default().sink())
+            .await
+            .unwrap();
+        assert_eq!(
+            rec.launch.unwrap().workspace_folder,
+            sub.canonicalize().unwrap().to_string_lossy()
+        );
+        let bad = LaunchOptions {
+            cwd: Some("relative".into()),
+            ..Default::default()
+        };
+        assert!(
+            e.sup
+                .start_with(&e.ws, &p, &bad, 24, 80, Events::default().sink())
+                .await
+                .is_err()
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn resize_reaches_child() {
         let e = env(Limits::default()).await;
@@ -952,6 +1042,7 @@ mod tests {
             collect_claude_usage: false,
             config_dir: Some(account.config_dir),
             model: Some("sonnet".into()),
+            cwd: None,
         };
         let rec = e
             .sup
@@ -1283,6 +1374,7 @@ mod launch_options_tests {
             collect_claude_usage: false,
             config_dir: dir.map(Into::into),
             model: model.map(Into::into),
+            cwd: None,
         }
     }
 

@@ -517,7 +517,57 @@ struct DbhubOutcome {
 
 #[tauri::command]
 fn dbhub_list<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>) -> R<Vec<dbhub::Connection>> {
-    Ok(dbhub::list(&dbhub_dir(&app)?))
+    let dir = dbhub_dir(&app)?;
+    // Older connections may be read-write or lack the agent rules; their configs are rewritten.
+    dbhub::upgrade(&dir)?;
+    Ok(dbhub::list(&dir))
+}
+
+/// Saves the chosen connections, passwords removed, to a file the user picks.
+#[tauri::command]
+async fn dbhub_export<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    names: Vec<String>,
+) -> R<Option<String>> {
+    if names.is_empty() {
+        return Err(
+            orkivo_core::Error::InvalidInput("Choose at least one connection.".into()).into(),
+        );
+    }
+    let bytes = dbhub::export(&dbhub_dir(&app)?, &names)?;
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Export database connections")
+        .set_file_name("orkivo-databases.json")
+        .add_filter("Orkivo databases", &["json"])
+        .save_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let mut out = file.path().to_path_buf();
+    if out
+        .extension()
+        .is_none_or(|e| !e.eq_ignore_ascii_case("json"))
+    {
+        out.set_extension("json");
+    }
+    std::fs::write(&out, bytes).map_err(orkivo_core::Error::from)?;
+    Ok(Some(out.to_string_lossy().into_owned()))
+}
+
+/// Reads an export file the user picks; nothing is added until the user reviews each connection.
+#[tauri::command]
+async fn dbhub_open_import() -> R<Option<Vec<dbhub::Shared>>> {
+    let Some(file) = rfd::AsyncFileDialog::new()
+        .set_title("Import database connections")
+        .add_filter("Orkivo databases", &["json"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let bytes = std::fs::read(file.path()).map_err(orkivo_core::Error::from)?;
+    Ok(Some(dbhub::parse_import(&bytes)?))
 }
 
 /// Provider commands that `dbhub_add` would run; they carry the config path, never the DSN.
@@ -541,14 +591,13 @@ fn dbhub_preview<Rt: tauri::Runtime>(
         .collect())
 }
 
-/// Saves the connection (read-only unless the user turned it off) and registers it in each account.
+/// Saves the connection (always read-only) and registers it in each account.
 #[tauri::command]
 async fn dbhub_add<Rt: tauri::Runtime>(
     app: tauri::AppHandle<Rt>,
     store: State<'_, Store>,
     name: String,
     dsn: String,
-    readonly: bool,
     targets: Vec<dbhub::Target>,
 ) -> R<Vec<DbhubOutcome>> {
     let name = dbhub::check_name(&name)?.to_owned();
@@ -565,7 +614,7 @@ async fn dbhub_add<Rt: tauri::Runtime>(
     let mut conn = dbhub::Connection {
         name: name.clone(),
         engine,
-        readonly,
+        readonly: true,
         targets: vec![],
     };
     let path = dbhub::save(&dir, &name, &dsn, &conn)?;
@@ -1013,6 +1062,12 @@ async fn session_branch(sup: State<'_, Sup>, id: String) -> R<Option<String>> {
 #[tauri::command]
 fn session_cwd(sup: State<'_, Sup>, id: String) -> R<String> {
     Ok(sup.cwd(&id)?)
+}
+
+/// Changes a shell pane to `dir` (path bar navigation); returns the folder.
+#[tauri::command]
+fn session_cd(sup: State<'_, Sup>, id: String, dir: String) -> R<String> {
+    Ok(sup.cd(&id, &dir)?)
 }
 
 #[tauri::command]
@@ -1786,6 +1841,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         workspace_branch,
         start_shell,
         session_cwd,
+        session_cd,
         session_branch,
         open_file_preview,
         list_archive_entries,
@@ -1794,6 +1850,8 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         dbhub_preview,
         dbhub_add,
         dbhub_remove,
+        dbhub_export,
+        dbhub_open_import,
         stop_orphan_shells,
         list_models,
         list_ssh_hosts,

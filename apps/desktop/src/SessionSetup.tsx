@@ -89,8 +89,10 @@ function SessionProfileFields({ profiles, accounts, choices, onChange }: {
   );
 }
 
-export function StartWorkspaceSession({ workspace, workspaceOptions, initialChoices, onStart, onClose, onConfirmProvider }: {
+export function StartWorkspaceSession({ workspace, workspaceOptions, initialChoices, currentDir, onStart, onClose, onConfirmProvider }: {
   workspace?: Workspace;
+  /** The active terminal's folder; when given it is the default place to start. */
+  currentDir?: string | null;
   workspaceOptions?: Workspace[];
   initialChoices?: SessionChoices;
   onStart: (launch: SessionLaunch, workspaceId: string) => void;
@@ -103,6 +105,7 @@ export function StartWorkspaceSession({ workspace, workspaceOptions, initialChoi
     initialChoices ?? { profileId: "", accountId: null, model: "" },
   );
   const [error, setError] = useState("");
+  const [inCurrent, setInCurrent] = useState(!!currentDir);
   useEffect(() => {
     let current = true;
     void Promise.all([api.listConnectionProfiles(), api.listAccounts()]).then(([profiles, accounts]) => {
@@ -122,14 +125,28 @@ export function StartWorkspaceSession({ workspace, workspaceOptions, initialChoi
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (selected && workspaceId) onStart(selected, workspaceId);
+    if (!selected || !workspaceId) return;
+    onStart(inCurrent && currentDir ? { ...selected, launch: { ...selected.launch, cwd: currentDir } } : selected, workspaceId);
   }
 
   return (
     <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent title="Start session" description={workspaceOptions ? undefined : workspace?.name}>
         <form className="flex flex-col gap-3" onSubmit={submit}>
-          {workspaceOptions && (
+          {currentDir && (
+            <fieldset className="flex flex-col gap-1 text-sm">
+              <legend className="mb-1 font-medium">Start in</legend>
+              <label className="flex min-w-0 items-center gap-2">
+                <input type="radio" name="start-in" checked={inCurrent} onChange={() => setInCurrent(true)} />
+                <span className="min-w-0 truncate">Current terminal folder <code className="text-xs text-muted-foreground" title={currentDir}>{currentDir}</code></span>
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="radio" name="start-in" checked={!inCurrent} onChange={() => setInCurrent(false)} />
+                Workspace folder
+              </label>
+            </fieldset>
+          )}
+          {workspaceOptions && (!currentDir || !inCurrent) && (
             <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
               Workspace
               <select className={sessionSelectClass} value={workspaceId} onChange={(e) => setWorkspaceId(e.target.value)}>
