@@ -69,6 +69,22 @@ export interface Account {
   model: string | null;
   isDefault: boolean;
 }
+export interface DbhubTarget {
+  provider: ProviderKind;
+  /** null = the provider's default login. */
+  accountId: string | null;
+}
+export interface DbhubConnection {
+  name: string;
+  engine: string;
+  readonly: boolean;
+  targets: DbhubTarget[];
+}
+export interface DbhubOutcome {
+  target: DbhubTarget;
+  ok: boolean;
+  message: string;
+}
 export interface ExtensionSupport {
   installed: Support;
   available: Support;
@@ -356,6 +372,12 @@ export const api = {
   renameWorkspace: (id: string, name: string) => invoke<Workspace>("rename_workspace", { id, name }),
   deleteWorkspace: (id: string) => invoke<void>("delete_workspace", { id }),
   listAccounts: () => invoke<Account[]>("list_accounts"),
+  dbhubList: () => invoke<DbhubConnection[]>("dbhub_list"),
+  /** Commands that would run; they carry the config file path, never the DSN. */
+  dbhubPreview: (name: string, targets: DbhubTarget[]) => invoke<string[]>("dbhub_preview", { name, targets }),
+  dbhubAdd: (name: string, dsn: string, readonly: boolean, targets: DbhubTarget[]) =>
+    invoke<DbhubOutcome[]>("dbhub_add", { name, dsn, readonly, targets }),
+  dbhubRemove: (name: string) => invoke<DbhubOutcome[]>("dbhub_remove", { name }),
   /** `configDir` null creates a new empty folder in Orkivo's data folder. */
   addAccount: (provider: ProviderKind, name: string, configDir: string | null) =>
     invoke<Account>("add_account", { provider, name, configDir }),
@@ -433,6 +455,15 @@ export const api = {
   stopSession: (id: string) => invoke<void>("stop_session", { id }),
   pickFolder: () => invoke<string | null>("pick_folder"),
   // `sessionId`: inspect that pane's current folder instead of the workspace folder.
+  /** Opens a workspace file (office, audio, video, HTML) in its default app, or reveals it in the file manager. */
+  openExternally: (workspaceId: string, path: string, reveal: boolean, sessionId?: string) =>
+    invoke<void>("open_externally", { workspaceId, path, reveal, ...(sessionId ? { sessionId } : {}) }),
+  /** URL serving an .html file and its folder's assets for the sandboxed in-app preview. */
+  listArchiveEntries: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<{ entries: { name: string; size: number; compressedSize: number; dir: boolean }[]; total: number }>(
+      "list_archive_entries", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
+  openFilePreview: (workspaceId: string, path: string, sessionId?: string) =>
+    invoke<string>("open_file_preview", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   listWorkspaceFiles: (workspaceId: string, path: string, sessionId?: string) =>
     invoke<WorkspaceDirectory>("list_workspace_files", { workspaceId, path, ...(sessionId ? { sessionId } : {}) }),
   workspaceHasGit: (workspaceId: string, sessionId?: string) =>

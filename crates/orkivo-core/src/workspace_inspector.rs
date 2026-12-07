@@ -64,6 +64,58 @@ fn resolve_entry(root: &str, path: &str) -> Result<PathBuf> {
     Ok(entry)
 }
 
+/// Absolute path of a regular file inside `root` (no links, no escaping the folder).
+pub fn resolve_file(root: &str, path: &str) -> Result<PathBuf> {
+    let file = resolve_entry(root, path)?;
+    if !file.is_file() {
+        return Err(Error::InvalidInput("Not a file.".into()));
+    }
+    Ok(file)
+}
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ZipEntry {
+    pub name: String,
+    pub size: u64,
+    pub compressed_size: u64,
+    pub dir: bool,
+}
+
+/// Entries of a .zip in the workspace, read from its central directory only (nothing is extracted).
+pub fn list_zip(root: &str, path: &str, limit: usize) -> Result<(Vec<ZipEntry>, usize)> {
+    let file = std::fs::File::open(resolve_file(root, path)?)?;
+    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))
+        .map_err(|e| Error::InvalidInput(format!("Not a readable zip file: {e}")))?;
+    let total = archive.len();
+    let mut out = Vec::new();
+    for i in 0..total.min(limit) {
+        let entry = archive
+            .by_index_raw(i)
+            .map_err(|e| Error::InvalidInput(format!("Damaged zip entry: {e}")))?;
+        out.push(ZipEntry {
+            name: String::from_utf8_lossy(entry.name_raw()).into_owned(),
+            size: entry.size(),
+            compressed_size: entry.compressed_size(),
+            dir: entry.is_dir(),
+        });
+    }
+    Ok((out, total))
+}
+
+/// Raw bytes of a workspace file for the HTML preview (confined to `root`, no links, size-capped).
+pub fn read_asset(root: &str, path: &str, max: u64) -> Result<Vec<u8>> {
+    let file = resolve_entry(root, path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(Error::InvalidInput("Not a file.".into()));
+    }
+    if meta.len() > max {
+        return Err(Error::InvalidInput("File is too large to preview.".into()));
+    }
+    Ok(std::fs::read(file)?)
+}
+
 pub fn preview_attachment(root: &str, path: &str) -> Result<AttachmentPreview> {
     let file = resolve_entry(root, path)?;
     let path = file
@@ -395,5 +447,26 @@ mod tests {
             current_branch(root).await.unwrap().as_deref(),
             Some("feature/x")
         );
+    }
+
+    #[test]
+    fn zip_entries_are_listed_without_extracting() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = zip::ZipWriter::new(std::fs::File::create(dir.path().join("a.zip")).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.add_directory("docs/", opts).unwrap();
+        w.start_file("docs/x.txt", opts).unwrap();
+        w.write_all(b"hello").unwrap();
+        w.finish().unwrap();
+        let root = dir.path().to_str().unwrap();
+        let (entries, total) = list_zip(root, "a.zip", 1).unwrap();
+        assert_eq!((entries.len(), total), (1, 2));
+        assert!(entries[0].dir);
+        assert_eq!(list_zip(root, "a.zip", 10).unwrap().0[1].size, 5);
+        std::fs::write(dir.path().join("bad.zip"), "nope").unwrap();
+        assert!(list_zip(root, "bad.zip", 10).is_err());
+        assert!(list_zip(root, "../a.zip", 10).is_err());
     }
 }

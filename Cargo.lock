@@ -3066,6 +3066,7 @@ dependencies = [
 name = "orkivo-core"
 version = "0.0.1"
 dependencies = [
+ "flate2",
  "futures-util",
  "keyring",
  "portable-pty",
@@ -3076,6 +3077,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",
@@ -3083,6 +3085,7 @@ dependencies = [
  "tokio-util",
  "uuid",
  "which",
+ "zip",
 ]
 
 [[package]]
@@ -3100,6 +3103,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-updater",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

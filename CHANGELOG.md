@@ -7,8 +7,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 ### Added
 - Spaces: terminal tabs on this computer and on SSH hosts, listed in the sidebar, with splits, resizable panes and right-click actions.
 - Agents: start Claude Code or Codex beside a shell; the sidebar groups agents by Working, Asking and Idle and notifies when a turn finishes.
-- Files and Changes drawers with a searchable list and a VS Code style file and diff viewer that follow the selected pane's folder.
+- Files and Changes drawers with a searchable list, a resizable file list, file-type icons, in-app previews for HTML (with its folder's assets), images and PDFs, archive listings (zip and tar.gz built in; 7z, rar and others through 7-Zip), Open with default app / Show in folder for office, audio and video files, and a VS Code style file and diff viewer that follow the selected pane's folder.
 - Provider accounts with models listed by the provider, per-account usage limits on the Overview, and installed Plugins and Skills per account.
+- Settings → Databases: give agents read-only database access through DBHub (MCP) in chosen accounts.
 - Sidebar search (`Ctrl+K`) for pages, settings, agents, workspaces and hosts.
 - Documentation site, security policy, contribution guide and third-party license notices.
 

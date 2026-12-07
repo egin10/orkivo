@@ -8,6 +8,7 @@ use orkivo_core::chat::{
     self, AttachmentPreview, ChatMessage, Conversation, ConversationDetail, NewTurn, PROFILES,
     Profile, TurnEvent, Turns,
 };
+use orkivo_core::dbhub;
 use orkivo_core::host::{self, Host, HostIdentity, PairingCode, RemoteEvent, RemoteSession};
 use orkivo_core::inventory;
 use orkivo_core::library::{LibraryItem, LibraryKind};
@@ -184,6 +185,450 @@ async fn account_home(
         .find(|a| a.id == id && a.provider_kind == provider.as_str())
         .ok_or(orkivo_core::Error::NotFound)?;
     Ok(Some(a.config_dir))
+}
+
+/// HTML preview: pages and their linked files are served from a workspace folder over the
+/// `orkivo-preview` scheme. Each preview gets a random token mapped to its root; the handler serves
+/// only files inside that root, in a sandboxed iframe with its own origin, so a page can load its
+/// CSS, images and scripts but cannot reach Orkivo or its IPC.
+const PREVIEW_SCHEME: &str = "orkivo-preview";
+const PREVIEW_MAX: u64 = 20 * 1024 * 1024;
+
+#[derive(Default)]
+struct PreviewRoots(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+fn preview_base() -> String {
+    if cfg!(windows) {
+        format!("http://{PREVIEW_SCHEME}.localhost")
+    } else {
+        format!("{PREVIEW_SCHEME}://localhost")
+    }
+}
+
+/// Files the in-app preview serves: web pages (with their folder's assets), images and PDFs.
+fn previewable(path: &str) -> bool {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    matches!(
+        ext.as_str(),
+        "html"
+            | "htm"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "webp"
+            | "avif"
+            | "svg"
+            | "bmp"
+            | "ico"
+            | "pdf"
+    )
+}
+
+/// Returns the URL that previews `path` (a page, image or PDF) from its workspace folder.
+#[tauri::command]
+async fn open_file_preview(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    roots: State<'_, PreviewRoots>,
+    workspace_id: String,
+    session_id: Option<String>,
+    path: String,
+) -> R<String> {
+    if !previewable(&path) {
+        return Err(
+            orkivo_core::Error::InvalidInput("This file type has no preview.".into()).into(),
+        );
+    }
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    workspace_inspector::read_asset(&root, &path, PREVIEW_MAX)?;
+    let token = uuid::Uuid::new_v4().simple().to_string();
+    let mut map = roots.0.lock().unwrap();
+    // Bounded: old previews stop resolving once many newer ones exist.
+    if map.len() >= 64 {
+        map.clear();
+    }
+    map.insert(token.clone(), root);
+    let encoded: Vec<String> = path.split('/').map(percent_encode).collect();
+    Ok(format!("{}/{token}/{}", preview_base(), encoded.join("/")))
+}
+
+/// Files Orkivo hands to the user's own apps instead of previewing: web pages, office documents,
+/// audio and video. An allowlist, so scripts and executables in a workspace are never launched.
+fn opens_externally(lower: &str) -> bool {
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "html"
+            | "htm"
+            | "pdf"
+            | "doc"
+            | "docx"
+            | "dot"
+            | "dotx"
+            | "rtf"
+            | "odt"
+            | "ott"
+            | "pages"
+            | "xls"
+            | "xlsx"
+            | "xlsm"
+            | "ods"
+            | "csv"
+            | "tsv"
+            | "numbers"
+            | "ppt"
+            | "pptx"
+            | "pps"
+            | "ppsx"
+            | "odp"
+            | "key"
+            | "odg"
+            | "vsdx"
+            | "epub"
+            | "mp3"
+            | "wav"
+            | "ogg"
+            | "oga"
+            | "opus"
+            | "flac"
+            | "m4a"
+            | "aac"
+            | "wma"
+            | "mp4"
+            | "m4v"
+            | "webm"
+            | "mov"
+            | "mkv"
+            | "avi"
+            | "wmv"
+    )
+}
+
+/// Opens a workspace file with the OS default app, or shows it in the file manager (`reveal`),
+/// where the user can pick another app with "Open with".
+#[tauri::command]
+async fn open_externally<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    session_id: Option<String>,
+    path: String,
+    reveal: bool,
+) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !opens_externally(&path.to_ascii_lowercase()) {
+        return Err(orkivo_core::Error::InvalidInput(
+            "Orkivo does not open this file type in other apps.".into(),
+        )
+        .into());
+    }
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    let file = workspace_inspector::resolve_file(&root, &path)?;
+    let result = if reveal {
+        app.opener().reveal_item_in_dir(&file)
+    } else {
+        app.opener().open_path(file.to_string_lossy(), None::<&str>)
+    };
+    result.map_err(|e| orkivo_core::Error::Io(e.to_string()))?;
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ZipListing {
+    entries: Vec<workspace_inspector::ZipEntry>,
+    total: usize,
+}
+
+/// Compressed files the Files drawer can list. Keep in sync with `ARCHIVE` in WorkspaceDrawers.tsx.
+fn is_archive(lower: &str) -> bool {
+    [
+        ".zip", ".tar", ".tar.gz", ".tgz", ".7z", ".rar", ".gz", ".bz2", ".tbz", ".tbz2", ".xz",
+        ".txz", ".zst", ".tzst", ".lz", ".lzma", ".z", ".cab", ".iso", ".arj", ".lzh", ".cpio",
+        ".rpm", ".deb", ".wim", ".jar", ".war", ".apk",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+/// Lists a workspace archive: names and sizes of the first 5000 entries. zip and tar/tar.gz are
+/// read natively; other formats use the system 7-Zip. Nothing is extracted.
+#[tauri::command]
+async fn list_archive_entries(
+    store: State<'_, Store>,
+    sup: State<'_, Sup>,
+    workspace_id: String,
+    session_id: Option<String>,
+    path: String,
+) -> R<ZipListing> {
+    const LIMIT: usize = 5000;
+    let lower = path.to_ascii_lowercase();
+    if !is_archive(&lower) {
+        return Err(orkivo_core::Error::InvalidInput("Not a supported archive.".into()).into());
+    }
+    let root = inspect_root(&store, &sup, &workspace_id, session_id.as_deref()).await?;
+    let zip = [".zip", ".jar", ".war", ".apk"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let tar = [".tar", ".tar.gz", ".tgz"]
+        .iter()
+        .any(|e| lower.ends_with(e));
+    let (entries, total) = if zip || tar {
+        tauri::async_runtime::spawn_blocking(move || {
+            if zip {
+                workspace_inspector::list_zip(&root, &path, LIMIT)
+            } else {
+                orkivo_core::archive_preview::list_tar(&root, &path, LIMIT)
+            }
+        })
+        .await
+        .map_err(|e| orkivo_core::Error::Io(e.to_string()))??
+    } else {
+        orkivo_core::archive_preview::list_7z(&root, &path, LIMIT).await?
+    };
+    Ok(ZipListing { entries, total })
+}
+
+fn percent_encode(part: &str) -> String {
+    part.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn percent_decode(part: &str) -> Option<String> {
+    let bytes = part.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn preview_mime(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "ico" => "image/x-icon",
+        "bmp" => "image/bmp",
+        "pdf" => "application/pdf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "m4a" | "aac" => "audio/mp4",
+        "wasm" => "application/wasm",
+        _ => "application/octet-stream",
+    }
+}
+
+fn preview_response(roots: &PreviewRoots, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+    let respond = |status: u16, mime: &str, body: Vec<u8>| {
+        let preview = preview_base();
+        tauri::http::Response::builder()
+            .status(status)
+            .header("Content-Type", mime)
+            .header("X-Content-Type-Options", "nosniff")
+            // The page may load its own folder's files and public https resources, nothing from the app.
+            .header(
+                "Content-Security-Policy",
+                format!(
+                    "default-src {preview} https: data: blob:; script-src {preview} https: 'unsafe-inline' 'unsafe-eval' blob:; \
+                     style-src {preview} https: 'unsafe-inline'; img-src {preview} https: data: blob:; \
+                     connect-src {preview} https:; frame-ancestors *; form-action 'none'"
+                ),
+            )
+            .body(body)
+            .unwrap()
+    };
+    let mut parts = uri_path.trim_start_matches('/').splitn(2, '/');
+    let (Some(token), Some(rest)) = (parts.next(), parts.next()) else {
+        return respond(404, "text/plain", b"Not found".to_vec());
+    };
+    let Some(root) = roots.0.lock().unwrap().get(token).cloned() else {
+        return respond(
+            404,
+            "text/plain",
+            b"Preview expired; open it again.".to_vec(),
+        );
+    };
+    let Some(path) = rest
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<_>>>()
+        .map(|p| p.join("/"))
+    else {
+        return respond(400, "text/plain", b"Bad path".to_vec());
+    };
+    match workspace_inspector::read_asset(&root, &path, PREVIEW_MAX) {
+        Ok(bytes) => respond(200, preview_mime(&path), bytes),
+        Err(_) => respond(404, "text/plain", b"Not found".to_vec()),
+    }
+}
+
+fn dbhub_dir<Rt: tauri::Runtime>(
+    app: &tauri::AppHandle<Rt>,
+) -> Result<std::path::PathBuf, orkivo_core::Error> {
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| orkivo_core::Error::Io(e.to_string()))?
+        .join("dbhub"))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DbhubOutcome {
+    target: dbhub::Target,
+    ok: bool,
+    message: String,
+}
+
+#[tauri::command]
+fn dbhub_list<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>) -> R<Vec<dbhub::Connection>> {
+    Ok(dbhub::list(&dbhub_dir(&app)?))
+}
+
+/// Provider commands that `dbhub_add` would run; they carry the config path, never the DSN.
+#[tauri::command]
+fn dbhub_preview<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    name: String,
+    targets: Vec<dbhub::Target>,
+) -> R<Vec<String>> {
+    let name = dbhub::check_name(&name)?;
+    let path = dbhub::config_path(&dbhub_dir(&app)?, name);
+    Ok(targets
+        .iter()
+        .map(|t| {
+            format!(
+                "{} {}",
+                t.provider.executable(),
+                dbhub::add_args(t.provider, name, &path).join(" ")
+            )
+        })
+        .collect())
+}
+
+/// Saves the connection (read-only unless the user turned it off) and registers it in each account.
+#[tauri::command]
+async fn dbhub_add<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    name: String,
+    dsn: String,
+    readonly: bool,
+    targets: Vec<dbhub::Target>,
+) -> R<Vec<DbhubOutcome>> {
+    let name = dbhub::check_name(&name)?.to_owned();
+    let engine = dbhub::engine(&dsn)?;
+    if targets.is_empty() {
+        return Err(orkivo_core::Error::InvalidInput("choose at least one account".into()).into());
+    }
+    let dir = dbhub_dir(&app)?;
+    if dbhub::get(&dir, &name).is_ok() {
+        return Err(
+            orkivo_core::Error::InvalidInput(format!("a connection named {name} exists")).into(),
+        );
+    }
+    let mut conn = dbhub::Connection {
+        name: name.clone(),
+        engine,
+        readonly,
+        targets: vec![],
+    };
+    let path = dbhub::save(&dir, &name, &dsn, &conn)?;
+    let mut outcomes = Vec::new();
+    for target in targets {
+        let result = match account_home(&store, target.provider, target.account_id.clone()).await {
+            Ok(home) => dbhub::run(
+                &store,
+                target.provider,
+                home.as_deref(),
+                &dbhub::add_args(target.provider, &name, &path),
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e.message),
+        };
+        if result.is_ok() {
+            conn.targets.push(target.clone());
+        }
+        outcomes.push(DbhubOutcome {
+            target,
+            ok: result.is_ok(),
+            message: result.err().unwrap_or_default(),
+        });
+    }
+    if conn.targets.is_empty() {
+        dbhub::delete_files(&dir, &name)?;
+    } else {
+        dbhub::save(&dir, &name, &dsn, &conn)?;
+    }
+    Ok(outcomes)
+}
+
+/// Unregisters the connection from its accounts and deletes its files (the database is untouched).
+#[tauri::command]
+async fn dbhub_remove<Rt: tauri::Runtime>(
+    app: tauri::AppHandle<Rt>,
+    store: State<'_, Store>,
+    name: String,
+) -> R<Vec<DbhubOutcome>> {
+    let dir = dbhub_dir(&app)?;
+    let conn = dbhub::get(&dir, &name)?;
+    let mut outcomes = Vec::new();
+    for target in conn.targets {
+        let result = match account_home(&store, target.provider, target.account_id.clone()).await {
+            Ok(home) => dbhub::run(
+                &store,
+                target.provider,
+                home.as_deref(),
+                &dbhub::remove_args(target.provider, &conn.name),
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e.message),
+        };
+        outcomes.push(DbhubOutcome {
+            target,
+            ok: result.is_ok(),
+            message: result.err().unwrap_or_default(),
+        });
+    }
+    dbhub::delete_files(&dir, &conn.name)?;
+    Ok(outcomes)
 }
 
 #[tauri::command]
@@ -1139,6 +1584,13 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         start_shell,
         session_cwd,
         session_branch,
+        open_file_preview,
+        list_archive_entries,
+        open_externally,
+        dbhub_list,
+        dbhub_preview,
+        dbhub_add,
+        dbhub_remove,
         stop_orphan_shells,
         list_models,
         list_ssh_hosts,
@@ -1249,6 +1701,13 @@ pub fn claude_usage_statusline() -> bool {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     with_commands(tauri::Builder::default())
+        .manage(PreviewRoots::default())
+        .register_uri_scheme_protocol(PREVIEW_SCHEME, |ctx, request| {
+            preview_response(
+                &ctx.app_handle().state::<PreviewRoots>(),
+                request.uri().path(),
+            )
+        })
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
@@ -1297,6 +1756,43 @@ mod tests {
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     use tauri::webview::InvokeRequest;
+
+    #[test]
+    fn html_preview_serves_only_files_inside_its_root() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("site")).unwrap();
+        std::fs::write(
+            dir.path().join("site/index.html"),
+            "<link href=\"a b.css\">",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("site/a b.css"), "h1{}").unwrap();
+        let roots = PreviewRoots::default();
+        let root = dir.path().join("site").to_string_lossy().into_owned();
+        roots.0.lock().unwrap().insert("tok".into(), root);
+        let ok = preview_response(&roots, "/tok/a%20b.css");
+        assert_eq!(ok.status(), 200);
+        assert_eq!(ok.headers()["Content-Type"], "text/css; charset=utf-8");
+        assert!(
+            ok.headers()["Content-Security-Policy"]
+                .to_str()
+                .unwrap()
+                .contains("form-action 'none'")
+        );
+        assert_eq!(ok.body(), b"h1{}");
+        for bad in [
+            "/tok/../site/index.html",
+            "/tok/%2e%2e/x",
+            "/nope/index.html",
+            "/tok",
+        ] {
+            assert_ne!(preview_response(&roots, bad).status(), 200, "{bad}");
+        }
+        assert_eq!(
+            percent_decode(&percent_encode("a b/%.css")).unwrap(),
+            "a b/%.css"
+        );
+    }
 
     fn invoke(
         wv: &tauri::WebviewWindow<tauri::test::MockRuntime>,

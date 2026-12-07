@@ -3,7 +3,9 @@
 //! No Tauri dependency.
 pub mod accounts;
 pub mod anthropic;
+pub mod archive_preview;
 pub mod chat;
+pub mod dbhub;
 pub mod host;
 pub mod inventory;
 pub mod library;

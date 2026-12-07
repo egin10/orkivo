@@ -8,3 +8,4 @@ Create numbered ADRs as decisions are validated. Each ADR records context, decis
 
 [ADR 0017](0017-overview-account-usage.md) records the sources and platform scope for the Overview usage summary.
 [ADR 0018](0018-ssh-spaces.md) adds SSH hosts under Spaces using the system `ssh` client; Orkivo stores no SSH credentials.
+[ADR 0019](0019-dbhub-databases.md) gives agents database access through DBHub, read-only by default; the connection string stays in a private file.

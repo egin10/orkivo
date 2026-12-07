@@ -302,7 +302,7 @@ pub async fn details(
 }
 
 /// Runs the confirmed provider executable with the account's home folder; stdout only, bounded.
-async fn run_cli(
+pub(crate) async fn run_cli(
     store: &Store,
     kind: ProviderKind,
     config_dir: Option<&str>,

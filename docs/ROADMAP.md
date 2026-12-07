@@ -36,30 +36,5 @@ Orkivo is MIT-licensed. Review third-party redistribution rights before the firs
 
 Exit evidence: export and import across separate installations, verify reviewed contents and conflict behavior, bind an imported template to a local connection, verify secrets and private paths are excluded, and verify plugin import triggers no execution.
 
-## Sprint 01 / Phase 00
-| ID | Task | Owner | Acceptance / evidence |
-|---|---|---|---|
-| ORK-001 | Review PRD and scope | Human + Backend | Approved decisions and out-of-scope recorded |
-| ORK-002 | Review architecture/stack | Backend | ADRs, dependency/platform verification |
-| ORK-003 | Initialize repository | Backend | Existing files preserved; no remote or commit without approval |
-| ORK-004 | Scaffold Tauri React TS | Frontend + Backend | Native dev shell starts |
-| ORK-005 | Tailwind/shadcn setup | Frontend | Build passes; accessible primitives |
-| ORK-006 | Minimal app shell | Frontend | Sidebar, empty states, theme; no fake production metrics |
-| ORK-007 | Cargo workspace | Backend | Core crate independent of Tauri |
-| ORK-008 | SQLite spike | Backend | Temp DB migration and CRUD test |
-| ORK-009 | Typed IPC spike | Backend + Frontend | Request/result and event smoke test |
-| ORK-010 | Provider detection spike | Backend | Claude/Codex found/missing fixtures; no auth capture |
-| ORK-011 | Interactive PTY spike | Backend + Frontend | Input/output/resize/exit/cancel; no orphan in supported test |
-| ORK-012 | Lint/test/CI | QA | Commands documented; clean baseline or explicit blockers |
-| ORK-013 | Native UAT | QA + Human | Linux/macOS results; Windows explicitly pending if unavailable |
-
-Dependencies: 001–002 before scaffolding; 004/007 before 008–011; 012 can run alongside implementation; 013 last. Phase 00 uses disposable spikes where appropriate, not full feature implementation. Check actual repo and OS before selecting paths or commands.
-
-## Phase 00 closure and CI
-
-Use the actual candidate SHA when recording CI results and run native UAT on Linux and macOS. Record Windows PTY and process-tree cleanup as deferred if Windows is outside the alpha platform scope. Run comparable release-build memory and cold-start measurements and report the results against the existing PRD targets. Record audit results or the exact blocker and any explicitly approved deferral. Track backpressure, lock contention, and executable trust as Phase 01 gates before real-agent execution.
-
-Run local checks during iteration and reuse CI evidence for the candidate SHA where available. Every push requires explicit human approval.
-
 ## Release process
 Plan -> backend/frontend implementation -> QA -> human review -> native UAT -> authorized commit/release. Record commands, outcomes, test count, OS/architecture, skipped tests and unresolved issues. PASS only with evidence; mark NOT RUN or BLOCKED otherwise. No git commit/push/merge/tag/release without explicit human approval. Stop on critical security/data-loss issue. Maintain changelog and ADRs as implementation evolves.

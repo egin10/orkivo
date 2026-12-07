@@ -68,11 +68,12 @@ const rec = (id: string, state: SessionRecord["state"], exitCode: number | null 
 });
 
 /** Accounts, Plugins and Skills are tabs inside Settings. */
-async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") {
+async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "Databases" | "General") {
   await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Settings" }));
   await userEvent.click(screen.getByRole("tab", { name: tab }));
 }
 
+let dbhubConnections: unknown[] = [];
 let sshHosts: { id: string; name: string; destination: string; port: number | null }[] = [];
 
 beforeEach(() => {
@@ -81,6 +82,7 @@ beforeEach(() => {
   workspaces = [];
   profiles = [];
   calls = [];
+  dbhubConnections = [];
   sessions = [];
   startError = null;
   appRelease = null;
@@ -142,7 +144,7 @@ beforeEach(() => {
       case "list_workspace_files":
         return {
           entries: (args as { path: string }).path
-            ? [{ name: "note.md", kind: "file" }]
+            ? [{ name: "note.md", kind: "file" }, { name: "page.html", kind: "file" }, { name: "logo.png", kind: "file" }, { name: "pack.zip", kind: "file" }, { name: "song.mp3", kind: "file" }, { name: "clip.mp4", kind: "file" }, { name: "data.xlsx", kind: "file" }, { name: "src.tar.gz", kind: "file" }, { name: "deck.pptx", kind: "file" }]
             : [{ name: "docs", kind: "directory" }],
           truncated: false,
         };
@@ -159,6 +161,8 @@ beforeEach(() => {
       case "workspace_change_diff":
         return "-old\n+new";
       case "preview_workspace_attachment":
+        if ((args as { path: string }).path.endsWith(".html"))
+          return { path: "x", name: "page.html", size: 40, sha256: "", content: "<h1>Hi</h1><script>alert(1)</script>" };
         return { path: "x", name: "note.md", size: 12, sha256: "", content: "# Note\nhello" };
       case "list_sessions":
         return sessions;
@@ -252,6 +256,21 @@ beforeEach(() => {
       case "remove_account":
       case "list_ssh_hosts":
         return sshHosts;
+      case "open_externally":
+        return null;
+      case "list_archive_entries":
+        return { entries: [{ name: "src/", size: 0, compressedSize: 0, dir: true }, { name: "src/main.rs", size: 42, compressedSize: 30, dir: false }], total: 2 };
+      case "open_file_preview":
+        return `orkivo-preview://localhost/t0k3n/${(args as { path: string }).path}`;
+      case "dbhub_list":
+        return dbhubConnections;
+      case "dbhub_preview":
+        return ["claude mcp add --scope user --transport stdio prod-db -- npx -y @bytebase/dbhub@latest --transport stdio --config /data/dbhub/prod-db.toml"];
+      case "dbhub_add": {
+        const a = args as { name: string; readonly: boolean; targets: { provider: string; accountId: string | null }[] };
+        dbhubConnections = [{ name: a.name, engine: "postgres", readonly: a.readonly, targets: a.targets }];
+        return a.targets.map((target) => ({ target, ok: true, message: "" }));
+      }
       case "add_ssh_host": {
         const { name, destination, port } = args as { name: string; destination: string; port: number | null };
         const host = { id: `h${sshHosts.length + 1}`, name, destination, port };
@@ -902,6 +921,13 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   await user.click(screen.getByRole("button", { name: "Spaces" }));
   await user.click(await screen.findByRole("button", { name: "Files" }));
   expect(await screen.findByRole("dialog", { name: "Workspace files" })).toBeVisible();
+  const handle = screen.getByRole("separator", { name: "Resize file list" });
+  expect(handle).toHaveAttribute("aria-valuenow", "352");
+  handle.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(handle).toHaveAttribute("aria-valuenow", "352");
+  for (let i = 0; i < 20; i++) await user.keyboard("{ArrowLeft}");
+  expect(handle).toHaveAttribute("aria-valuenow", "176");
   await user.click(await screen.findByRole("button", { name: "docs" }));
   expect(await screen.findByText("note.md")).toBeVisible();
   await user.type(screen.getByRole("searchbox", { name: "Search files" }), "zzz");
@@ -913,6 +939,31 @@ test("workspace drawers browse folders and load the selected Git diff", async ()
   expect(calls).toContainEqual({ cmd: "list_workspace_files", args: expect.objectContaining({ workspaceId: "w1", path: "docs" }) });
   await user.click(screen.getByRole("button", { name: "View note.md" }));
   expect(await screen.findByLabelText("Contents of docs/note.md")).toHaveTextContent("1# Note2hello");
+  expect(screen.queryByRole("button", { name: "Preview page" })).toBeNull();
+  await user.clear(screen.getByRole("searchbox", { name: "Search files" }));
+  await user.click(screen.getByRole("button", { name: "View page.html" }));
+  await user.click(await screen.findByRole("button", { name: "Preview page" }));
+  const page = screen.getByTitle("Preview of docs/page.html");
+  // Served with its assets over the preview scheme, scripts allowed but never same-origin with Orkivo.
+  expect(page).toHaveAttribute("sandbox", "allow-scripts");
+  expect(page).toHaveAttribute("src", "orkivo-preview://localhost/t0k3n/docs/page.html");
+  expect(calls).toContainEqual({ cmd: "open_file_preview", args: expect.objectContaining({ workspaceId: "w1", path: "docs/page.html" }) });
+  await user.click(screen.getByRole("button", { name: "Open in browser" }));
+  expect(calls).toContainEqual({ cmd: "open_externally", args: expect.objectContaining({ workspaceId: "w1", path: "docs/page.html", reveal: false }) });
+  await user.click(screen.getByRole("button", { name: "Show source" }));
+  expect(await screen.findByLabelText("Contents of docs/page.html")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "View logo.png" }));
+  expect(await screen.findByRole("img", { name: "Preview of docs/logo.png" })).toHaveAttribute("src", "orkivo-preview://localhost/t0k3n/docs/logo.png");
+  await user.click(screen.getByRole("button", { name: "View pack.zip" }));
+  expect(await screen.findByRole("list", { name: "Contents of docs/pack.zip" })).toHaveTextContent("src/main.rs42 B");
+  await user.click(screen.getByRole("button", { name: "View data.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Show in folder" }));
+  expect(calls).toContainEqual({ cmd: "open_externally", args: expect.objectContaining({ path: "docs/data.xlsx", reveal: true }) });
+  await user.click(screen.getByRole("button", { name: "View song.mp3" }));
+  await user.click(await screen.findByRole("button", { name: "Open with default app" }));
+  expect(calls).toContainEqual({ cmd: "open_externally", args: expect.objectContaining({ path: "docs/song.mp3", reveal: false }) });
+  await user.click(screen.getByRole("button", { name: "View src.tar.gz" }));
+  expect(await screen.findByRole("list", { name: "Contents of docs/src.tar.gz" })).toBeVisible();
 
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Changes" }));
@@ -1057,4 +1108,27 @@ test("Skills: install a picked folder into chosen accounts", async () => {
     { provider: "claudeCode", accountId: "a1", sourceDir: "/home/u/skills/tidy" },
     { provider: "claudeCode", accountId: "a2", sourceDir: "/home/u/skills/tidy" },
   ]));
+});
+
+test("databases are added read-only by default after reviewing the commands, and the DSN is never echoed", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await openSettings("Databases");
+  const form = screen.getByRole("form", { name: "Add database" });
+  expect(within(form).getByRole("checkbox", { name: /Read-only/ })).toBeChecked();
+  await user.type(within(form).getByRole("textbox", { name: "Name" }), "prod-db");
+  await user.type(within(form).getByLabelText(/Connection string/), "postgres://ro:s3cret@localhost/app");
+  await user.click(within(form).getByRole("checkbox", { name: "Claude Code · default login" }));
+  await user.click(within(form).getByRole("button", { name: "Review" }));
+  const review = await screen.findByRole("region", { name: "Review database" });
+  expect(review).toHaveTextContent("--config /data/dbhub/prod-db.toml");
+  expect(calls.some((c) => c.cmd === "dbhub_add")).toBe(false);
+  await user.click(within(review).getByRole("button", { name: "Add database" }));
+  expect(calls.find((c) => c.cmd === "dbhub_add")?.args).toMatchObject({
+    name: "prod-db", dsn: "postgres://ro:s3cret@localhost/app", readonly: true,
+    targets: [{ provider: "claudeCode", accountId: null }],
+  });
+  const list = await screen.findByRole("list", { name: "Database connections" });
+  expect(within(list).getByText("read-only")).toBeVisible();
+  expect(document.body.textContent).not.toContain("s3cret");
 });

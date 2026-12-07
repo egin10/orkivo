@@ -1,6 +1,6 @@
 # Orkivo — Technology Stack & Dependency Policy
 
-Status: Proposed baseline. Versions must be verified and pinned during Phase 00; no compatibility claim is implied by this document.
+Status: Current baseline. Pinned versions live in `rust-toolchain.toml`, `Cargo.lock` and `package-lock.json`.
 
 | Layer | Selection | Notes |
 |---|---|---|

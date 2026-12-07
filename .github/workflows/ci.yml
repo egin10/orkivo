@@ -58,7 +58,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-  # Linux installers for testers, built only on manual runs (Phase 06). Unsigned; not a release.
+  # Linux installers for testers, built only on manual runs. Unsigned; not a release (see release.yml).
   bundle-linux:
     if: github.event_name == 'workflow_dispatch' && (inputs.platforms == 'all' || inputs.platforms == 'linux')
     needs: check

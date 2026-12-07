@@ -13,6 +13,7 @@ import { AccountUsage } from "@/AccountUsage";
 import { StartWorkspaceSession, type SessionLaunch } from "@/SessionSetup";
 import { Workbench, type TabInfo } from "@/Workbench";
 import { Plugins, Skills } from "@/Extensions";
+import { Databases } from "@/Databases";
 import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
 import { ProviderIcon, Agents, AgentFinishedToast, type AgentCompletion } from "@/Agents";
@@ -30,7 +31,7 @@ const SECTIONS = [
 ] as const;
 const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Spaces: SquareTerminal } as const;
 type Section = (typeof SECTIONS)[number] | "Settings";
-const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "General"] as const;
+const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "Databases", "General"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 function useTheme() {
@@ -370,6 +371,7 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
       <Tabs.Panel value="Accounts" className="flex min-h-0 flex-1 flex-col"><Accounts providerSetup={<Providers />} /></Tabs.Panel>
       <Tabs.Panel value="Plugins" className="flex min-h-0 flex-1 flex-col"><Plugins /></Tabs.Panel>
       <Tabs.Panel value="Skills" className="flex min-h-0 flex-1 flex-col"><Skills /></Tabs.Panel>
+      <Tabs.Panel value="Databases" className="flex min-h-0 flex-1 flex-col"><Databases /></Tabs.Panel>
       <Tabs.Panel value="General" className="flex min-h-0 flex-1 flex-col">
         <ul aria-label="Settings" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
           <li><PrivacyCard /></li>

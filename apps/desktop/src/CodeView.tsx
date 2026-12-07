@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import { ChevronRight, FileCode } from "lucide-react";
+import {
+  ChevronRight, File, FileArchive, FileAudio, FileCode, FileCog, FileImage, FileJson, FileLock, FileSpreadsheet,
+  FileTerminal, FileText, FileType, FileVideo, Globe, type LucideIcon,
+} from "lucide-react";
 
 // VS Code "Dark+" colours, so the viewer looks like the editor developers already use.
 const C = {
@@ -34,6 +37,31 @@ export function highlight(line: string, path: string): ReactNode[] {
   return out;
 }
 
+const ICONS: [RegExp, LucideIcon, string][] = [
+  [/\.(html?|xhtml)$/i, Globe, "#e44d26"],
+  [/\.(json|jsonc|json5)$/i, FileJson, "#cbcb41"],
+  [/\.(tsx?|jsx?|mjs|cjs)$/i, FileCode, "#3178c6"],
+  [/\.(rs)$/i, FileCode, "#dea584"],
+  [/\.(py|go|java|kt|swift|rb|php|cs|c|h|cpp|hpp|lua|dart|scala|sql|vue|svelte)$/i, FileCode, "#519aba"],
+  [/\.(css|scss|sass|less)$/i, FileCode, "#a074c4"],
+  [/\.(sh|bash|zsh|fish|ps1|bat|cmd)$/i, FileTerminal, "#89e051"],
+  [/\.(toml|ya?ml|ini|conf|cfg|env|properties)$|(^|\/)(Dockerfile|Makefile|\.gitignore|\.editorconfig)$/i, FileCog, "#8a8a8a"],
+  [/\.(lock)$|(^|\/)package-lock\.json$/i, FileLock, "#8a8a8a"],
+  [/\.(md|mdx|txt|rst|adoc|log)$|(^|\/)(LICENSE|README|CHANGELOG)[^/]*$/i, FileText, "#519aba"],
+  [/\.(png|jpe?g|gif|webp|svg|ico|bmp|avif)$/i, FileImage, "#a074c4"],
+  [/\.(csv|tsv|xlsx?|ods)$/i, FileSpreadsheet, "#89e051"],
+  [/\.(zip|tar|gz|tgz|bz2|xz|7z|rar)$/i, FileArchive, "#e5bc7a"],
+  [/\.(ttf|otf|woff2?)$/i, FileType, "#e67e8d"],
+  [/\.(mp3|wav|ogg|flac)$/i, FileAudio, "#e5bc7a"],
+  [/\.(mp4|webm|mov|mkv)$/i, FileVideo, "#e5bc7a"],
+];
+
+/** File icon chosen by extension (or well-known name), coloured like common editor icon themes. */
+export function FileIcon({ name, className = "size-4" }: { name: string; className?: string }) {
+  const [, Icon, color] = ICONS.find(([re]) => re.test(name)) ?? [null, File, "currentColor"];
+  return <Icon aria-hidden className={`shrink-0 ${className}`} style={{ color }} />;
+}
+
 /** Editor tab and breadcrumb above the code, like a VS Code editor group. */
 function Editor({ path, label, info, children }: { path: string; label: string; info?: string; children: ReactNode }) {
   const parts = path.split("/").filter(Boolean);
@@ -41,7 +69,7 @@ function Editor({ path, label, info, children }: { path: string; label: string; 
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border" style={{ background: C.bg, color: C.fg }}>
       <div className="flex shrink-0 items-end text-xs" style={{ background: C.bar }}>
         <span className="flex items-center gap-1.5 border-t-2 border-brand px-3 py-1.5" style={{ background: C.bg }}>
-          <FileCode aria-hidden className="size-3.5" style={{ color: C.keyword }} />
+          <FileIcon name={path} className="size-3.5" />
           {parts.at(-1) ?? path}
         </span>
         {info && <span className="ml-auto px-3 py-1.5" style={{ color: C.gutter }}>{info}</span>}

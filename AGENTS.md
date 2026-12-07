@@ -13,7 +13,7 @@ Human is Product Owner and Lead Architect. Use three roles only by default: Back
 - For authorized commits, keep commit messages focused on the change and omit automated AI attribution trailers, including `Co-Authored-By: Claude`.
 - No destructive commands, credential access, paid AI calls, global tool installation, or remote service changes without explicit authorization.
 - No private provider API scraping, auth bypass, credential collection or source/prompt upload. Use documented interfaces and native login.
-- Local-first; no cloud, registration, billing, mobile or marketplace code in Phase 00.
+- Local-first; no cloud, registration, billing, mobile or marketplace code unless a roadmap phase authorizes it.
 - No speculative dependencies, empty crates, massive refactors or unrelated formatting. Keep code idiomatic, typed, small and testable.
 - Validate IPC inputs, use argument arrays instead of shell strings, bound output and ensure cleanup. Preserve user files. Never pretend folder selection is sandboxing.
 - Do not weaken tests or permissions to make a build pass. Do not introduce secrets into fixtures/logs. No fake production data.
