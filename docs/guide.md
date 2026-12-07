@@ -20,6 +20,20 @@ Accounts are named profiles per provider, signed in through the provider CLI. A 
 
 Provider CLIs and third-party extensions have their own licenses and terms. Third-party notices for bundled dependencies are in [THIRD_PARTY_LICENSES.md](https://github.com/egin10/orkivo/blob/main/THIRD_PARTY_LICENSES.md); see [SECURITY.md](https://github.com/egin10/orkivo/blob/main/SECURITY.md) to report a vulnerability and [CONTRIBUTING.md](https://github.com/egin10/orkivo/blob/main/CONTRIBUTING.md) to contribute.
 
+## Sharing Skills and plugins
+
+A share package is an ordinary `.zip` file:
+
+```
+orkivo-share.zip
+├── orkivo-package.json   list of Skills and plugins
+└── skills/<name>/        each Skill's files, including SKILL.md
+```
+
+Skills travel with all their files. Plugins travel as `name@marketplace` plus the marketplace's public source (a GitHub repo or https URL); the recipient's provider CLI downloads the plugin itself. A marketplace from a local folder is listed without its path, so the recipient must already have it.
+
+On import, Orkivo checks the package before anything is installed: only `orkivo-package.json` and files under `skills/` are allowed, paths cannot leave the Skill folder, and a package is at most 50 MiB and 2,000 files. A Skill whose name already exists in a profile is skipped, never replaced.
+
 ## Account usage
 
 Overview shows usage per account as progress bars with percentage and reset time. Provider setup and the optional Anthropic API key are under **Settings → Accounts**.
