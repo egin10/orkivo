@@ -9,7 +9,7 @@ import { api, errorMessage, PROVIDERS, type Account, type DbhubConnection, type 
 const key = (t: DbhubTarget) => `${t.provider}/${t.accountId ?? ""}`;
 
 /** Database connections through DBHub (an MCP server) for chosen provider accounts; read-only by default (ADR 0019). */
-export function Databases() {
+export function Databases({ onChange }: { onChange?: (count: number) => void } = {}) {
   const [connections, setConnections] = useState<DbhubConnection[] | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
@@ -21,6 +21,7 @@ export function Databases() {
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<DbhubOutcome[] | null>(null);
   const reload = () => api.dbhubList().then(setConnections, (e) => setError(errorMessage(e)));
+  useEffect(() => { if (connections) onChange?.(connections.length); }, [connections, onChange]);
   useEffect(() => {
     void reload();
     void api.listAccounts().then(setAccounts, () => {});

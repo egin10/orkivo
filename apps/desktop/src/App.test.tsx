@@ -68,7 +68,7 @@ const rec = (id: string, state: SessionRecord["state"], exitCode: number | null 
 });
 
 /** Accounts, Plugins and Skills are tabs inside Settings. */
-async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "Databases" | "General") {
+async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") {
   await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Settings" }));
   await userEvent.click(screen.getByRole("tab", { name: tab }));
 }
@@ -268,7 +268,7 @@ beforeEach(() => {
         return ["claude mcp add --scope user --transport stdio prod-db -- npx -y @bytebase/dbhub@latest --transport stdio --config /data/dbhub/prod-db.toml"];
       case "dbhub_add": {
         const a = args as { name: string; readonly: boolean; targets: { provider: string; accountId: string | null }[] };
-        dbhubConnections = [{ name: a.name, engine: "postgres", readonly: a.readonly, targets: a.targets }];
+        dbhubConnections = [...dbhubConnections, { name: a.name, engine: "postgres", readonly: a.readonly, targets: a.targets }];
         return a.targets.map((target) => ({ target, ok: true, message: "" }));
       }
       case "add_ssh_host": {
@@ -1113,7 +1113,7 @@ test("Skills: install a picked folder into chosen accounts", async () => {
 test("databases are added read-only by default after reviewing the commands, and the DSN is never echoed", async () => {
   const user = userEvent.setup();
   render(<App />);
-  await openSettings("Databases");
+  await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Databases" }));
   const form = screen.getByRole("form", { name: "Add database" });
   expect(within(form).getByRole("checkbox", { name: /Read-only/ })).toBeChecked();
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "prod-db");
@@ -1130,5 +1130,14 @@ test("databases are added read-only by default after reviewing the commands, and
   });
   const list = await screen.findByRole("list", { name: "Database connections" });
   expect(within(list).getByText("read-only")).toBeVisible();
+  // A second connection is added alongside the first; the sidebar counts both.
+  await user.type(within(form).getByRole("textbox", { name: "Name" }), "analytics");
+  await user.type(within(form).getByLabelText(/Connection string/), "mysql://ro:pw@db/stats");
+  await user.click(within(form).getByRole("checkbox", { name: "Claude Code · default login" }));
+  await user.click(within(form).getByRole("button", { name: "Review" }));
+  await user.click(within(await screen.findByRole("region", { name: "Review database" })).getByRole("button", { name: "Add database" }));
+  expect(await within(list).findByText("analytics")).toBeVisible();
+  expect(within(list).getByText("prod-db")).toBeVisible();
+  expect(await screen.findByLabelText("2 DBHub connections")).toHaveTextContent("2");
   expect(document.body.textContent).not.toContain("s3cret");
 });

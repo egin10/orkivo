@@ -2,7 +2,7 @@ import finishedSound from "./agent-finished.wav";
 import askingSound from "./agent-asking.wav";
 import { Tabs } from "@base-ui/react/tabs";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, FolderKanban, LayoutDashboard, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
+import { Bot, Database, FolderKanban, LayoutDashboard, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -27,11 +27,12 @@ import type { LiveSession, SessionRequest } from "@/Terminal";
 const SECTIONS = [
   "Overview",
   "Workspaces",
+  "Databases",
   "Spaces",
 ] as const;
-const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Spaces: SquareTerminal } as const;
+const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Databases: Database, Spaces: SquareTerminal } as const;
 type Section = (typeof SECTIONS)[number] | "Settings";
-const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "Databases", "General"] as const;
+const SETTINGS_TABS = ["Accounts", "Plugins", "Skills", "General"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 
 function useTheme() {
@@ -90,6 +91,9 @@ export default function App() {
   const dismissNotification = useCallback((id: string) => {
     setNotifications((current) => current.filter((notification) => notification.id !== id));
   }, []);
+  // DBHub connections, shown as a count beside Databases in the sidebar.
+  const [dbCount, setDbCount] = useState(0);
+  useEffect(() => { void api.dbhubList().then((list) => setDbCount(list.length), () => {}); }, []);
   const isSessions = section === "Spaces";
   const [terminalFocus, setTerminalFocus] = useState<{ key: string } | null>(null);
   const [tabs, setTabs] = useState<TabInfo[]>([]);
@@ -150,6 +154,9 @@ export default function App() {
                   onClick={() => { if (s === "Spaces") setSpace(""); setSection(s); }}
                 >
                   <Icon aria-hidden /> {s}
+                  {s === "Databases" && dbCount > 0 && (
+                    <span aria-label={`${dbCount} DBHub connections`} className="ml-auto rounded-sm bg-brand/20 px-1 font-mono text-[10px] text-brand">{dbCount}</span>
+                  )}
                 </Button>
                 {s === "Spaces" && (
                   <ul aria-label="Spaces" className="ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-1">
@@ -217,6 +224,7 @@ export default function App() {
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
         <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} onTabs={setTabs} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
           space={space} hosts={hosts} />
+        {section === "Databases" && <Databases onChange={setDbCount} />}
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
         {!isSessions && (
           <footer className="mt-auto flex shrink-0 flex-wrap items-center justify-between gap-2 border-t-2 border-border pt-2 font-mono text-xs text-muted-foreground">
@@ -371,7 +379,6 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
       <Tabs.Panel value="Accounts" className="flex min-h-0 flex-1 flex-col"><Accounts providerSetup={<Providers />} /></Tabs.Panel>
       <Tabs.Panel value="Plugins" className="flex min-h-0 flex-1 flex-col"><Plugins /></Tabs.Panel>
       <Tabs.Panel value="Skills" className="flex min-h-0 flex-1 flex-col"><Skills /></Tabs.Panel>
-      <Tabs.Panel value="Databases" className="flex min-h-0 flex-1 flex-col"><Databases /></Tabs.Panel>
       <Tabs.Panel value="General" className="flex min-h-0 flex-1 flex-col">
         <ul aria-label="Settings" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
           <li><PrivacyCard /></li>
