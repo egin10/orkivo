@@ -18,6 +18,7 @@ Status: Accepted for Phase 01 (pending human review) · Date: 2026-12-06 · Supe
   - A process that calls `setsid` itself escapes the group. This is a documented limitation.
 - **Executable trust:**
   - The path is resolved with `canonicalize`. It must be a regular, executable file, and the file and every ancestor directory must be owned by the user or root and not group/world-writable. Root-owned sticky directories such as `/tmp` are allowed.
+  - On macOS, write access for the `admin` group (gid 80) is also allowed, because Homebrew on Apple Silicon creates `/opt/homebrew/bin` that way. Admin members can `sudo`, so this is close to root ownership; the difference is that a process running as another admin user can replace the file without a password. On single-user Macs this changes nothing. Any other group-writable or world-writable file or directory is still rejected.
   - The user confirms the executable once. The canonical path and a metadata fingerprint (dev, inode, size, mtime, ctime) are stored in `connection_profiles`.
   - Every launch re-checks the policy and the fingerprint, failing with `EXECUTABLE_CHANGED` if they no longer match. Any metadata change, including `chmod` (which changes ctime), requires re-confirmation; this is deliberately conservative.
   - Limits: script launchers are checked, but not their interpreter (for example `codex.js` runs via `node`). There is a short window between the check and the spawn. The Windows policy is deferred.
