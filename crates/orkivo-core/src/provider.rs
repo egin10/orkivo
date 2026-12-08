@@ -179,7 +179,8 @@ pub struct TrustedExecutable {
 
 /// Executable trust policy. Resolves symlinks, then requires a regular executable file whose
 /// file and every ancestor directory are owned by the current user or root and are not
-/// group/world-writable (root-owned sticky directories such as /tmp are allowed).
+/// group/world-writable (root-owned sticky directories such as /tmp, and on macOS directories
+/// group-writable only by `admin`, are allowed).
 /// The fingerprint (dev, inode, size, mtime, ctime) detects replacement after confirmation.
 /// Limitation: for script launchers (e.g. `#!/usr/bin/env node`) only the script is checked,
 /// not its interpreter.
@@ -200,7 +201,13 @@ pub fn verify_executable(path: &Path) -> Result<TrustedExecutable> {
         }
         let uid = rustix::process::getuid().as_raw();
         let ok_owner = |m: &std::fs::Metadata| m.uid() == uid || m.uid() == 0;
-        if !ok_owner(&meta) || meta.mode() & 0o022 != 0 {
+        // macOS `admin` (gid 80) members can sudo, so group-writable by admin is root-equivalent;
+        // Homebrew on Apple Silicon creates its prefix directories this way.
+        let writable_by_others = |m: &std::fs::Metadata| {
+            m.mode() & 0o002 != 0
+                || (m.mode() & 0o020 != 0 && !(cfg!(target_os = "macos") && m.gid() == 80))
+        };
+        if !ok_owner(&meta) || writable_by_others(&meta) {
             return Err(untrusted(
                 "file is writable by others or not owned by you/root",
             ));
@@ -208,7 +215,7 @@ pub fn verify_executable(path: &Path) -> Result<TrustedExecutable> {
         for dir in canon.ancestors().skip(1) {
             let m = std::fs::metadata(dir).map_err(|_| untrusted("parent cannot be read"))?;
             let sticky_root = m.mode() & 0o1000 != 0 && m.uid() == 0;
-            if !ok_owner(&m) || (m.mode() & 0o022 != 0 && !sticky_root) {
+            if !ok_owner(&m) || (writable_by_others(&m) && !sticky_root) {
                 return Err(untrusted(&format!(
                     "directory {} is writable by others or not owned by you/root",
                     dir.display()
@@ -346,7 +353,16 @@ mod tests {
             std::fs::Permissions::from_mode(0o777),
         )
         .unwrap();
-        for name in ["ww", "plain", "open/inner", "missing"] {
+        // Group-writable by a non-admin group: new directories take the temp dir's group
+        // (BSD semantics on macOS, the user's primary group on Linux), which is not `admin`.
+        std::fs::create_dir(tmp.path().join("gw")).unwrap();
+        fake_cli(&tmp.path().join("gw"), "inner", "true");
+        std::fs::set_permissions(
+            tmp.path().join("gw"),
+            std::fs::Permissions::from_mode(0o775),
+        )
+        .unwrap();
+        for name in ["ww", "plain", "open/inner", "gw/inner", "missing"] {
             let err = verify_executable(&tmp.path().join(name)).unwrap_err();
             assert_eq!(err.code(), "EXECUTABLE_UNTRUSTED", "{name}: {err}");
         }
