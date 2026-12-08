@@ -4,6 +4,8 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-08
+
 ### Fixed
 - macOS: provider CLIs installed with Homebrew on Apple Silicon (`/opt/homebrew/bin`) are no longer rejected as untrusted executables because their folder is writable by the `admin` group.
 
