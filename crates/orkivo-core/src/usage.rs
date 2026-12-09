@@ -206,7 +206,8 @@ pub async fn codex_usage(_: &Store, _: &str) -> Result<CodexUsage> {
     ))
 }
 
-#[cfg(target_os = "linux")]
+// The model list also runs on macOS; usage refresh stays Linux-only (ADR 0017).
+#[cfg(unix)]
 mod codex {
     use super::*;
     use crate::{
@@ -216,12 +217,14 @@ mod codex {
     };
     use serde_json::{Value, json};
     use std::{path::Path, process::Stdio, time::Duration};
+    #[cfg(target_os = "linux")]
+    use tokio::sync::Mutex;
     use tokio::{
         io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
         process::{ChildStdin, Command},
-        sync::Mutex,
     };
 
+    #[cfg(target_os = "linux")]
     static REFRESH: Mutex<()> = Mutex::const_new(());
     const OUTPUT_LIMIT: u64 = 512 * 1024;
 
@@ -233,6 +236,7 @@ mod codex {
         }
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) async fn read(store: &Store, account_id: &str) -> Result<CodexUsage> {
         let _refresh = REFRESH
             .try_lock()
@@ -281,6 +285,7 @@ mod codex {
                 Some(ModelInfo {
                     id: id.into(),
                     display_name: model["displayName"].as_str().unwrap_or(id).into(),
+                    description: model_description(model),
                     is_default: model["isDefault"].as_bool().unwrap_or(false),
                 })
             })
@@ -330,7 +335,7 @@ mod codex {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
-        // SAFETY: setsid is an async-signal-safe syscall on Linux. The hook does no I/O or allocation.
+        // SAFETY: setsid is an async-signal-safe syscall on Linux and macOS. The hook does no I/O or allocation.
         unsafe {
             command.pre_exec(|| rustix::process::setsid().map(|_| ()).map_err(Into::into));
         }
@@ -360,7 +365,12 @@ mod codex {
             request(&mut stdin, json!({"method": "initialized", "params": {}})).await?;
             let mut results = Vec::new();
             for (id, method) in (2u64..).zip(methods) {
-                request(&mut stdin, json!({"id": id, "method": method})).await?;
+                // Codex 0.166+ rejects a request without `params`.
+                request(
+                    &mut stdin,
+                    json!({"id": id, "method": method, "params": {}}),
+                )
+                .await?;
                 results.push(response(&mut reader, &mut line, id).await?);
             }
             Ok::<_, Error>(results)
@@ -401,6 +411,7 @@ mod codex {
         }
     }
 
+    #[cfg(target_os = "linux")]
     fn summarize(limits: Option<&Value>, usage: Option<&Value>) -> CodexUsage {
         let limits = limits.and_then(|value| {
             value
@@ -440,7 +451,15 @@ pub async fn codex_usage(store: &Store, account_id: &str) -> Result<CodexUsage> 
 pub struct ModelInfo {
     pub id: String,
     pub display_name: String,
+    /// The provider's one-line summary, shown under the name in the picker.
+    pub description: Option<String>,
     pub is_default: bool,
+}
+
+/// A provider's model summary, trimmed and bounded: it is CLI output shown in the UI.
+fn model_description(model: &serde_json::Value) -> Option<String> {
+    let text = model["description"].as_str()?.trim();
+    (!text.is_empty()).then(|| text.chars().take(200).collect())
 }
 
 /// Models this Claude login offers, from Claude Code's own `initialize` control request (the
@@ -517,21 +536,22 @@ fn parse_claude_models(v: &serde_json::Value) -> Vec<ModelInfo> {
             Some(ModelInfo {
                 id: id.into(),
                 display_name: m["displayName"].as_str().unwrap_or(id).into(),
+                description: model_description(m),
                 is_default,
             })
         })
         .collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub async fn codex_models(store: &Store, account_id: Option<&str>) -> Result<Vec<ModelInfo>> {
     codex::models(store, account_id).await
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(unix))]
 pub async fn codex_models(_: &Store, _: Option<&str>) -> Result<Vec<ModelInfo>> {
     Err(Error::InvalidInput(
-        "Codex model list is available on Linux.".into(),
+        "Codex model list is available on Linux and macOS.".into(),
     ))
 }
 
@@ -589,7 +609,7 @@ mod tests {
     fn claude_models_come_from_the_initialize_answer() {
         let v: serde_json::Value = serde_json::from_str(r#"{"type":"control_response","response":{"request_id":"orkivo-models","response":{"models":[
             {"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},
-            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},
+            {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","description":"  Most capable  "},
             {"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},
             {"value":"","displayName":"bad"}]}}}"#).unwrap();
         let models = parse_claude_models(&v);
@@ -601,6 +621,8 @@ mod tests {
             ids,
             [("opus", "Opus 5.5", true), ("sonnet", "Sonnet 5.5", false)]
         );
+        assert_eq!(models[0].description.as_deref(), Some("Most capable"));
+        assert_eq!(models[1].description, None);
     }
 
     #[tokio::test]
@@ -697,7 +719,7 @@ printf '%s\n' '{"id":3,"result":{"summary":{"lifetimeTokens":12345},"dailyUsageB
         ));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[tokio::test]
     async fn codex_models_come_from_model_list_and_skip_hidden() {
         use crate::provider::{ProviderKind, verify_executable};
@@ -717,8 +739,8 @@ printf '%s\n' '{"id":3,"result":{"summary":{"lifetimeTokens":12345},"dailyUsageB
 IFS= read -r request
 printf '%s\n' '{"id":1,"result":{}}'
 IFS= read -r request
-IFS= read -r request; case "$request" in *'"model/list"'*) ;; *) exit 6;; esac
-printf '%s\n' '{"id":2,"result":{"data":[{"id":"a","model":"m-a","displayName":"Model A","hidden":false,"isDefault":true},{"id":"h","model":"m-h","hidden":true}]}}'
+IFS= read -r request; case "$request" in *'"model/list"'*'"params"'*) ;; *) exit 6;; esac
+printf '%s\n' '{"id":2,"result":{"data":[{"id":"a","model":"m-a","displayName":"Model A","description":"Fast","hidden":false,"isDefault":true},{"id":"h","model":"m-h","hidden":true}]}}'
 "#).unwrap();
         std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
         let trusted = verify_executable(&cli).unwrap();
@@ -726,7 +748,8 @@ printf '%s\n' '{"id":2,"result":{"data":[{"id":"a","model":"m-a","displayName":"
             .upsert_profile(
                 ProviderKind::Codex,
                 "Codex CLI",
-                cli.to_str().unwrap(),
+                // The resolved path: macOS temp folders sit behind the /var symlink.
+                trusted.path.to_str().unwrap(),
                 &trusted.fingerprint,
             )
             .await
@@ -735,6 +758,7 @@ printf '%s\n' '{"id":2,"result":{"data":[{"id":"a","model":"m-a","displayName":"
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "m-a");
         assert_eq!(models[0].display_name, "Model A");
+        assert_eq!(models[0].description.as_deref(), Some("Fast"));
         assert!(models[0].is_default);
     }
 }

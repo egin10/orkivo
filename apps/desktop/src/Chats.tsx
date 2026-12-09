@@ -4,7 +4,7 @@ import { documentDir } from "@tauri-apps/api/path";
 import { ArrowUp, BookOpen, Check, FileText, FolderOpen, Globe, Paperclip, PencilLine, Plug, Plus, Search, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, Dialog, DialogContent, type ConfirmRequest } from "@/components/ui/dialog";
-import { ModelSelect } from "@/ModelSelect";
+import { ModelPicker } from "@/ModelSelect";
 import { FilePreview, Markdown } from "@/Markdown";
 import { api, type AgentQuestion, errorMessage, PROVIDERS, type Account, type ChatMsg, type ChatStep, type CliChat, type CliChatSummary, type ProviderKind } from "@/ipc";
 
@@ -173,14 +173,10 @@ function Home({ initialFolder, visible, targets, recent, label, onOpen, onStart,
       <div className="mx-auto flex w-full max-w-2xl flex-1 flex-col justify-center gap-6 py-10">
         <h2 className="text-center font-heading text-3xl font-semibold">What can I help you with?</h2>
         <Composer visible={visible} busy={busy} autoFocus onSend={start} blocked={folder ? undefined : "Choose a folder first"} placeholder="Ask anything, or drop files here…"
-          model={chosen && <ModelSelect provider={chosen.provider} accountId={chosen.accountId} value={model} onChange={setModel}
-            defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model" />}
+          model={chosen && <ModelPicker targets={targets} target={chosen} model={model} onModel={setModel}
+            onTarget={(t) => { setKey(targetKey(t)); setModel(""); }} />}
           footer={
             <>
-              <select aria-label="Account" className={`${pill} max-w-40`} value={chosen ? targetKey(chosen) : ""}
-                onChange={(e) => { setKey(e.target.value); setModel(""); }}>
-                {targets.map((t) => <option key={targetKey(t.target)} value={targetKey(t.target)}>{t.label}</option>)}
-              </select>
               <button type="button" className={`${pill} ${folder ? "" : "border-brand text-foreground"}`}
                 title={folder ?? "Required: the folder where the AI reads and saves files"} onClick={() => void pickFolder()}>
                 <FolderOpen aria-hidden className="mr-1 inline size-3.5" />{folder ? baseName(folder) : "Choose folder *"}
@@ -409,19 +405,12 @@ function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, o
       <div className="w-full shrink-0 px-4 pt-2">
         <Composer visible={visible} busy={!!pending} onStop={() => void api.chatStop(id)} placeholder="Reply…"
           onSend={(text, files) => send(chat, text, files)}
-          model={<>
-            <select aria-label="Account" className={`${pill} max-w-40`} value={targetKey(chat)} disabled={!!pending}
-              title="Switching starts a new conversation with that account; the AI gets a recap of this chat"
-              onChange={(e) => {
-                const t = targets.find((x) => targetKey(x.target) === e.target.value)?.target;
-                if (t) void api.chatSetAccount(id, t.provider, t.accountId).then(setChat, (err) => setError(errorMessage(err)));
-              }}>
-              {!targets.some((t) => targetKey(t.target) === targetKey(chat)) && <option value={targetKey(chat)}>{label(chat)}</option>}
-              {targets.map((t) => <option key={targetKey(t.target)} value={targetKey(t.target)}>{t.label}</option>)}
-            </select>
-            <ModelSelect provider={chat.provider} accountId={chat.accountId} value={chat.model} defaultLabel="Default model" className={`${pill} max-w-36`} ariaLabel="Model"
-            onChange={(m) => void api.chatSetModel(id, m).then(setChat, (e) => setError(errorMessage(e)))} />
-          </>}
+          model={<ModelPicker target={chat} model={chat.model} accountsDisabled={!!pending}
+            // A removed account still names this chat's login.
+            targets={targets.some((t) => targetKey(t.target) === targetKey(chat)) ? targets : [{ target: chat, label: label(chat) }, ...targets]}
+            switchNote="Switching starts a new conversation with that account; the AI gets a recap of this chat."
+            onTarget={(t) => void api.chatSetAccount(id, t.provider, t.accountId).then(setChat, (err) => setError(errorMessage(err)))}
+            onModel={(m) => void api.chatSetModel(id, m).then(setChat, (e) => setError(errorMessage(e)))} />}
           footer={<><ProjectMemory chatId={id} provider={chat.provider} /><span className="truncate text-xs text-muted-foreground" title={chat.folder}><FolderOpen aria-hidden className="inline size-3" /> {baseName(chat.folder)}</span></>} />
       </div>
     </section>

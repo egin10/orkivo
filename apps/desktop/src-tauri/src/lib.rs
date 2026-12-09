@@ -1545,8 +1545,8 @@ async fn secrets_call<T: Send + 'static>(
         .map_err(Into::into)
 }
 
-/// Models a provider login can use: Codex app-server `model/list` per account; Claude Code's
-/// documented model aliases (it has no list command).
+/// Models a provider login can use, asked from the CLI itself: Codex app-server `model/list`
+/// (Linux and macOS, ADR 0017) and Claude Code's `initialize` control request, per account.
 #[tauri::command]
 async fn list_models(
     store: State<'_, Store>,
