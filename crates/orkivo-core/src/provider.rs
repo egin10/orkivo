@@ -137,11 +137,12 @@ pub fn detect(kind: ProviderKind, search_path: Option<&OsStr>) -> ProviderStatus
 /// without duplicates. An app opened from the Dock or a desktop launcher gets a minimal PATH
 /// without them, so an installed CLI would look missing. Windows keeps PATH as it is.
 pub fn search_path() -> Option<OsString> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     #[cfg(unix)]
-    {
+    let dirs = {
+        let mut dirs = dirs;
         let mut extra: Vec<PathBuf> = Vec::new();
         if let Some(home) = std::env::var_os("HOME") {
             extra.push(PathBuf::from(home).join(".local/bin"));
@@ -154,7 +155,8 @@ pub fn search_path() -> Option<OsString> {
                 dirs.push(d);
             }
         }
-    }
+        dirs
+    };
     std::env::join_paths(dirs).ok()
 }
 
