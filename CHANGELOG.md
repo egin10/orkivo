@@ -4,6 +4,12 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- First-run onboarding: find Claude Code and Codex or install them with their official installers (macOS and Linux, after you see the command; Windows shows how to install by hand), sign in through the tool's own login, pick or add an account and open a first project.
+
+### Fixed
+- macOS and Linux: Orkivo opened from the Dock or a desktop launcher now finds CLIs in `~/.local/bin`, Homebrew and Linuxbrew folders, for detection and for the sessions and chats it starts.
+
 ## [0.1.1] - 2026-12-08
 
 ### Fixed

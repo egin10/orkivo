@@ -2,13 +2,13 @@
 //! executable trust. No auth inspection, no config/credential file reads, no inference.
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
     ClaudeCode,
@@ -105,6 +105,9 @@ pub struct ProviderStatus {
     pub kind: ProviderKind,
     pub detection: Detection,
     pub capabilities: Capabilities,
+    /// The provider's own login folder (`~/.claude`, `~/.codex`) when it exists. Only its
+    /// existence is checked; nothing inside it is read.
+    pub default_home: Option<String>,
 }
 
 const VERSION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -123,7 +126,36 @@ pub fn detect(kind: ProviderKind, search_path: Option<&OsStr>) -> ProviderStatus
         kind,
         detection,
         capabilities: kind.capabilities(),
+        default_home: crate::inventory::home(kind, None)
+            .ok()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned()),
     }
+}
+
+/// PATH plus the folders the official installers and Homebrew use, after the user's own and
+/// without duplicates. An app opened from the Dock or a desktop launcher gets a minimal PATH
+/// without them, so an installed CLI would look missing. Windows keeps PATH as it is.
+pub fn search_path() -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    #[cfg(unix)]
+    {
+        let mut extra: Vec<PathBuf> = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            extra.push(PathBuf::from(home).join(".local/bin"));
+        }
+        extra.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        #[cfg(target_os = "linux")]
+        extra.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        for d in extra {
+            if !dirs.contains(&d) {
+                dirs.push(d);
+            }
+        }
+    }
+    std::env::join_paths(dirs).ok()
 }
 
 /// Finds the provider executable on a PATH-style value.
@@ -132,7 +164,7 @@ pub fn locate(kind: ProviderKind, search_path: Option<&OsStr>) -> Option<PathBuf
 }
 
 pub fn detect_all() -> Vec<ProviderStatus> {
-    let path = std::env::var_os("PATH");
+    let path = search_path();
     ProviderKind::ALL
         .into_iter()
         .map(|k| detect(k, path.as_deref()))
@@ -392,6 +424,17 @@ mod tests {
         std::os::unix::fs::symlink(tmp.path().join("other"), &link).unwrap();
         let swapped = verify_executable(&link).unwrap();
         assert_ne!(swapped.path, t.path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn search_path_keeps_path_and_adds_installer_folders() {
+        let dirs: Vec<PathBuf> = std::env::split_paths(&search_path().unwrap()).collect();
+        for d in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+            assert!(dirs.contains(&d), "{}", d.display());
+        }
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.iter().any(|d| d.ends_with(".local/bin")));
     }
 
     #[test]

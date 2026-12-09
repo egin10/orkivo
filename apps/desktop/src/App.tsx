@@ -16,10 +16,11 @@ import { Plugins, Skills } from "@/Extensions";
 import { Databases } from "@/Databases";
 import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
-import { ProviderIcon, Agents, AgentFinishedToast, ChatFinishedToast, WorkingChats, type AgentCompletion, type ChatCompletion } from "@/Agents";
+import { ProviderIcon, Agents, AgentFinishedToast, ChatFinishedToast, ErrorToast, WorkingChats, type AgentCompletion, type ChatCompletion, type ErrorNote } from "@/Agents";
 import { AppUpdates } from "@/AppUpdates";
 import { Chats, type ChatActivity } from "@/Chats";
 import { Office } from "@/Office";
+import { Onboarding, type OnboardingResult } from "@/Onboarding";
 import { PrivacyCard } from "@/Privacy";
 import { HostCard } from "@/Host";
 import { RemoteCard } from "@/Remote";
@@ -36,6 +37,8 @@ const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Dat
 type Section = (typeof SECTIONS)[number] | "Settings";
 const SETTINGS_TABS = ["General", "Accounts", "Plugins", "Skills"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
+/** "done" once onboarding was finished (ADR 0021). */
+const ONBOARDING_KEY = "orkivo.onboarding";
 
 function useTheme() {
   const [dark, setDark] = useState(
@@ -128,6 +131,14 @@ export default function App() {
     setSessionRequest((r) => ({ workspaceId: workspace.id, shell: true, n: (r?.n ?? 0) + 1 }));
     setSection("Spaces");
   };
+  // First run only: onboarding never finished and nothing set up yet. Someone who already uses
+  // Orkivo without an AI tool (workspaces, accounts) is not sent through it.
+  const [onboarding, setOnboarding] = useState(false);
+  useEffect(() => {
+    if (localStorage.getItem(ONBOARDING_KEY) === "done") return;
+    void Promise.all([api.listConnectionProfiles(), api.listAccounts(), api.listWorkspaces()]).then(
+      (lists) => { if (lists.every((l) => l.length === 0)) setOnboarding(true); }, () => {});
+  }, []);
   const [chatActivity, setChatActivity] = useState<ChatActivity>({ open: 0, working: [] });
   const [chatFocus, setChatFocus] = useState<{ id: string; n: number } | null>(null);
   const openChatTab = (id: string) => { setChatFocus((f) => ({ id, n: (f?.n ?? 0) + 1 })); setSection("Chats"); };
@@ -141,10 +152,23 @@ export default function App() {
     if (typeof Audio !== "undefined") void new Audio(askingSound).play()?.catch(() => {});
   }, []);
   const dismissChatNote = useCallback((id: string) => setChatNotes((n) => n.filter((x) => x.id !== id)), []);
+  const [errors, setErrors] = useState<ErrorNote[]>([]);
+  const showError = useCallback((title: string, message: string) => {
+    setErrors((all) => [...all, { id: `${Date.now()}:${all.length}`, title, message }].slice(-3));
+  }, []);
+  const dismissError = useCallback((id: string) => setErrors((all) => all.filter((x) => x.id !== id)), []);
   const [chatStart, setChatStart] = useState<{ folder: string; n: number } | null>(null);
   const openChat = (workspace: Workspace) => {
     setChatStart((c) => ({ folder: workspace.rootPath!, n: (c?.n ?? 0) + 1 }));
     setSection("Chats");
+  };
+  const finishOnboarding = (result: OnboardingResult) => {
+    localStorage.setItem(ONBOARDING_KEY, "done");
+    setOnboarding(false);
+    if ("later" in result) setSection("Workspaces");
+    // Simple mode works in Chats; Developer mode opens a terminal session.
+    else if (developer && result.selection) openSession(result.workspace.id, result.selection);
+    else openChat(result.workspace);
   };
   const searchItems: SearchItem[] = [
     ...sections.map((page) => {
@@ -286,7 +310,9 @@ export default function App() {
             openSession(workspaceId, selection);
           }} />
       )}
-      <div ref={setToastRoot} className="pointer-events-none fixed right-4 bottom-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
+      {onboarding && <Onboarding onDone={finishOnboarding} onError={showError} />}
+      <div ref={setToastRoot} className="pointer-events-none fixed right-4 bottom-4 z-[70] flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2">
+        {errors.map((note) => <ErrorToast key={note.id} note={note} onDismiss={dismissError} />)}
         {chatNotes.map((note) => <ChatFinishedToast key={note.id} completion={note} onDismiss={dismissChatNote} onOpen={openChatTab} />)}
         {developer && notifications.map((notification) => (
           <AgentFinishedToast key={notification.id} completion={notification} onDismiss={dismissNotification}

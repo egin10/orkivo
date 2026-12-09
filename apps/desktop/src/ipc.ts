@@ -44,6 +44,8 @@ export interface ProviderStatus {
   kind: ProviderKind;
   detection: Detection;
   capabilities: Capabilities;
+  /** The provider's own login folder (~/.claude, ~/.codex) when it exists; never read. */
+  defaultHome?: string | null;
 }
 
 export interface ConnectionProfile {
@@ -358,6 +360,21 @@ export const api = {
   listProviders: () => invoke<ProviderStatus[]>("list_providers"),
   listConnectionProfiles: () => invoke<ConnectionProfile[]>("list_connection_profiles"),
   confirmExecutable: (kind: ProviderKind) => invoke<ConnectionProfile>("confirm_executable", { kind }),
+  /** Runs the official installer (ADR 0021); its output lines stream to `onLine`. Resolves with fresh detection. */
+  installProvider: (kind: ProviderKind, onLine: (line: string) => void) => {
+    const ch = new Channel<string>();
+    ch.onmessage = onLine;
+    return invoke<ProviderStatus>("install_provider", { kind, onLine: ch });
+  },
+  /** Runs the confirmed CLI's own sign-in for an account (null = the provider's default login); resolves when it succeeds. */
+  providerLogin: (kind: ProviderKind, accountId: string | null, onLine: (line: string) => void) => {
+    const ch = new Channel<string>();
+    ch.onmessage = onLine;
+    return invoke<void>("provider_login", { kind, accountId, onLine: ch });
+  },
+  providerLoginInput: (kind: ProviderKind, text: string) => invoke<void>("provider_login_input", { kind, text }),
+  /** Stops the install or sign-in running for `kind`. */
+  setupCancel: (kind: ProviderKind) => invoke<void>("setup_cancel", { kind }),
   startSession: (
     workspaceId: string,
     profileId: string,

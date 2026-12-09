@@ -75,12 +75,21 @@ async function openSettings(tab: "Accounts" | "Plugins" | "Skills" | "General") 
 
 let dbhubConnections: unknown[] = [];
 let documentsDir: string | null = null;
+let mockConfirmError: unknown = null;
+let accounts: unknown[] = [];
 let sshHosts: { id: string; name: string; destination: string; port: number | null }[] = [];
 
 beforeEach(() => {
   documentsDir = null;
   sessionStorage.clear();
   localStorage.setItem("orkivo.mode", "developer");
+  localStorage.setItem("orkivo.onboarding", "done");
+  mockConfirmError = null;
+  accounts = [
+    { id: "a1", providerKind: "claudeCode", name: "work", configDir: "/home/u/claude-work", model: "opus", isDefault: true },
+    { id: "a2", providerKind: "claudeCode", name: "home", configDir: "/home/u/claude-home", model: null, isDefault: false },
+    { id: "c1", providerKind: "codex", name: "cx", configDir: "/home/u/codex-cx", model: null, isDefault: true },
+  ];
   sshHosts = [];
   workspaces = [];
   profiles = [];
@@ -140,6 +149,7 @@ beforeEach(() => {
       case "shared_sessions":
         return [];
       case "confirm_executable":
+        if (mockConfirmError) throw mockConfirmError;
         profiles = [profile];
         return profile;
       case "list_workspace_files":
@@ -220,11 +230,7 @@ beforeEach(() => {
       case "list_conversations":
         return [];
       case "list_accounts":
-        return [
-          { id: "a1", providerKind: "claudeCode", name: "work", configDir: "/home/u/claude-work", model: "opus", isDefault: true },
-          { id: "a2", providerKind: "claudeCode", name: "home", configDir: "/home/u/claude-home", model: null, isDefault: false },
-          { id: "c1", providerKind: "codex", name: "cx", configDir: "/home/u/codex-cx", model: null, isDefault: true },
-        ];
+        return accounts;
       case "extension_support": {
         const s = (args as { provider: string }).provider === "claudeCode" ? "supported" : "unknown";
         return { installed: s, available: s, details: s, skills: "supported" };
@@ -1379,4 +1385,44 @@ test("New chat starts in the Documents folder, which can be changed", async () =
   expect(await screen.findByRole("button", { name: /Documents/ })).toHaveAttribute("title", "/home/u/Documents");
   await user.type(screen.getByRole("textbox", { name: "Message" }), "hi{Enter}");
   await waitFor(() => expect(calls.find((c) => c.cmd === "chat_create")?.args).toMatchObject({ folder: "/home/u/Documents" }));
+});
+
+test("first run opens onboarding with no way to skip it", async () => {
+  localStorage.removeItem("orkivo.onboarding");
+  accounts = [];
+  render(<App />);
+  const dialog = await screen.findByRole("dialog", { name: "Set up Orkivo" });
+  expect(within(dialog).queryByRole("button", { name: /Skip/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Onboarding" })).toBeNull();
+});
+
+test("onboarding stays closed once a provider is confirmed", async () => {
+  localStorage.removeItem("orkivo.onboarding");
+  profiles = [{ id: "p1", providerKind: "claudeCode", label: "Claude Code", executablePath: "/bin/claude", createdAt: "", updatedAt: "" }];
+  render(<App />);
+  await waitFor(() => expect(calls.some((c) => c.cmd === "list_connection_profiles")).toBe(true));
+  expect(screen.queryByRole("dialog", { name: "Set up Orkivo" })).toBeNull();
+});
+
+test("someone already using Orkivo without an AI tool is not sent through onboarding", async () => {
+  localStorage.removeItem("orkivo.onboarding");
+  workspaces = [{ id: "w1", name: "app", rootPath: "/home/u/app", category: null, createdAt: "", updatedAt: "" }];
+  render(<App />);
+  await waitFor(() => expect(calls.some((c) => c.cmd === "list_workspaces")).toBe(true));
+  expect(screen.queryByRole("dialog", { name: "Set up Orkivo" })).toBeNull();
+});
+
+test("onboarding errors show as a toast above the setup screen", async () => {
+  localStorage.removeItem("orkivo.onboarding");
+  accounts = [];
+  const user = userEvent.setup();
+  render(<App />);
+  const dialog = await screen.findByRole("dialog", { name: "Set up Orkivo" });
+  mockConfirmError = { code: "EXECUTABLE_UNTRUSTED", message: "/bin/claude: file is writable by others" };
+  await user.click(await within(dialog).findByRole("checkbox", { name: /Claude Code/ }));
+  const toast = await screen.findByRole("region", { name: "Error" });
+  expect(within(toast).getByText("Couldn't use Claude Code")).toBeInTheDocument();
+  expect(within(toast).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
+  await user.click(within(toast).getByRole("button", { name: "Dismiss error" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Error" })).toBeNull());
 });
