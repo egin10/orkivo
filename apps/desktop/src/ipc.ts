@@ -173,6 +173,7 @@ export interface SshHost {
 export interface ModelInfo {
   id: string;
   displayName: string;
+  description: string | null;
   isDefault: boolean;
 }
 

@@ -349,8 +349,8 @@ beforeEach(() => {
       }
       case "list_models":
         return (args as { provider: string }).provider === "codex"
-          ? [{ id: "gpt-test", displayName: "GPT Test", isDefault: true }]
-          : ["opus", "sonnet", "haiku"].map((id) => ({ id, displayName: id, isDefault: false }));
+          ? [{ id: "gpt-test", displayName: "GPT Test", description: null, isDefault: true }]
+          : ["opus", "sonnet", "haiku"].map((id) => ({ id, displayName: id, description: id === "sonnet" ? "Everyday tasks" : null, isDefault: false }));
       case "set_account_model":
         return null;
     }
@@ -1319,7 +1319,7 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   render(<App />);
   await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Chats" }));
   expect(await screen.findByRole("heading", { name: "What can I help you with?" })).toBeVisible();
-  expect(screen.getByRole("combobox", { name: "Account" })).toHaveDisplayValue("Claude - default");
+  expect(screen.getByRole("button", { name: /^Model and account/ })).toHaveTextContent("Claude - default·Default model");
   await user.click(screen.getByRole("button", { name: "Attach files" }));
   expect(await screen.findByRole("list", { name: "Attachments" })).toHaveTextContent("notes.txt");
   // A folder is required before the first message: files the AI creates are saved there.
@@ -1340,15 +1340,23 @@ test("Chats: Claude Code default login is preselected; the first message starts 
   expect(await screen.findByRole("tab", { name: "What is the budget?" })).toBeVisible();
   expect(screen.getByLabelText("1 open chats")).toHaveTextContent("1");
   // The model picker sits beside Send and changes the model for later replies.
-  const chatModel = within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("combobox", { name: "Model" });
-  await waitFor(() => expect(chatModel).toBeEnabled());
-  await user.selectOptions(chatModel, "sonnet");
+  const chatPicker = within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("button", { name: /^Model and account/ });
+  await user.click(chatPicker);
+  // Each model shows the provider's description; the list can be asked for again.
+  expect(await screen.findByText("Everyday tasks")).toBeVisible();
+  const asked = calls.filter((c) => c.cmd === "list_models").length;
+  await user.click(screen.getByRole("menuitem", { name: "Refresh model list" }));
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "list_models").length).toBe(asked + 1));
+  await user.click(await screen.findByRole("menuitemradio", { name: /^sonnet/ }));
   expect(calls.find((c) => c.cmd === "chat_set_model")?.args).toEqual({ id: "c1", model: "sonnet" });
-  // The account can be switched in a running chat too.
-  const chatAccount = within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("combobox", { name: "Account" });
-  await user.selectOptions(chatAccount, "Codex - default");
+  // The account can be switched in a running chat too, from the same menu, which says what switching does.
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await user.click(chatPicker);
+  expect(await screen.findByText(/Switching starts a new conversation/)).toBeVisible();
+  await user.click(screen.getByRole("menuitemradio", { name: "Codex - default" }));
   expect(calls.find((c) => c.cmd === "chat_set_account")?.args).toEqual({ id: "c1", provider: "codex", accountId: null });
-  await waitFor(() => expect(chatAccount).toHaveDisplayValue("Codex - default"));
+  await waitFor(() => expect(chatPicker).toHaveTextContent("Codex - default"));
+  await user.keyboard("{Escape}");
   // Project memory edits the folder's CLAUDE.md, shared by every chat there.
   await user.click(screen.getByRole("button", { name: "Project memory" }));
   await user.type(await screen.findByRole("textbox", { name: "Project memory" }), "Use metric units.");
