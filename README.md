@@ -16,7 +16,7 @@ Linux, macOS and Windows. No cloud account, no credential collection.</p>
 
 Orkivo is a **desktop app** built with Rust and Tauri. It runs **shells and agent CLIs** in real terminals, keeps **several provider accounts** side by side, and shows **usage limits**, **Git changes** and **agent activity** in one window. Everything stays on your computer.
 
-<p align="center"><img src="docs/assets/screenshots/tour.gif" width="900" alt="Tour of Orkivo: Overview, Chats with a table and chart, Workspaces, Databases and Plugins"></p>
+<p align="center"><img src="docs/assets/screenshots/tour.gif" width="900" alt="Tour of Orkivo: first-run onboarding, Overview, Chats with a table, a chart and the account and model menu, Workspaces, Databases and Plugins"></p>
 
 ## What you can do
 
