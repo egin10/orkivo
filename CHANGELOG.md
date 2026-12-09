@@ -4,16 +4,16 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 - First-run onboarding: find Claude Code and Codex or install them with their official installers (macOS and Linux, after you see the command; Windows shows how to install by hand), sign in through the tool's own login, pick or add an account and open a first project.
-
-### Fixed
-- macOS and Linux: Orkivo opened from the Dock or a desktop launcher now finds CLIs in `~/.local/bin`, Homebrew and Linuxbrew folders, for detection and for the sessions and chats it starts.
 
 ### Changed
 - Chats: the account and model pickers beside Send are one chip with a menu: accounts with Claude and Codex icons, then that account's models with the provider's description and a check on the current one. **Refresh model list** asks the CLI again without restarting Orkivo, and a failed list offers a custom model ID. In a running chat the menu says that switching the account starts a new conversation with a recap.
 
 ### Fixed
+- macOS and Linux: Orkivo opened from the Dock or a desktop launcher now finds CLIs in `~/.local/bin`, Homebrew and Linuxbrew folders, for detection and for the sessions and chats it starts.
 - macOS: Codex accounts list their models in the model pickers (the App Server `model/list` request now runs on macOS too); Codex usage refresh stays Linux-only.
 - Codex model list and usage refresh work with Codex CLI 0.166 and later, which reject App Server requests without `params`.
 
