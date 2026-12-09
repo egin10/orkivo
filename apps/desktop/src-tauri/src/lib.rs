@@ -14,7 +14,7 @@ use orkivo_core::storage::{
 };
 use orkivo_core::usage;
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
-use orkivo_core::{cli_chat, dbhub};
+use orkivo_core::{cli_chat, dbhub, setup};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1035,7 +1035,7 @@ struct ProfileView {
 
 #[tauri::command]
 async fn list_connection_profiles(store: State<'_, Store>) -> R<Vec<ProfileView>> {
-    let path = std::env::var_os("PATH");
+    let path = provider::search_path();
     Ok(store
         .list_profiles()
         .await?
@@ -1054,7 +1054,7 @@ async fn list_connection_profiles(store: State<'_, Store>) -> R<Vec<ProfileView>
 /// The user confirms the executable found on PATH for `kind`; it must pass the trust policy.
 #[tauri::command]
 async fn confirm_executable(store: State<'_, Store>, kind: ProviderKind) -> R<ConnectionProfile> {
-    let path = std::env::var_os("PATH");
+    let path = provider::search_path();
     let found = provider::locate(kind, path.as_deref()).ok_or(orkivo_core::Error::NotFound)?;
     let t = verify_executable(&found)?;
     Ok(store
@@ -1065,6 +1065,120 @@ async fn confirm_executable(store: State<'_, Store>, kind: ProviderKind) -> R<Co
             &t.fingerprint,
         )
         .await?)
+}
+
+/// Install or sign-in in progress per provider (ADR 0021); only one at a time each.
+#[derive(Default)]
+pub(crate) struct SetupRuns(
+    std::sync::Mutex<std::collections::HashMap<ProviderKind, Arc<setup::Run>>>,
+);
+
+impl SetupRuns {
+    /// Claims `kind` and starts the run in one step, so a cancel always finds what is running.
+    fn start(
+        &self,
+        kind: ProviderKind,
+        start: impl FnOnce() -> Result<setup::Run, orkivo_core::Error>,
+    ) -> Result<Arc<setup::Run>, orkivo_core::Error> {
+        let mut runs = self.0.lock().unwrap();
+        if runs.contains_key(&kind) {
+            return Err(orkivo_core::Error::Busy);
+        }
+        let run = Arc::new(start()?);
+        runs.insert(kind, run.clone());
+        Ok(run)
+    }
+    fn get(&self, kind: ProviderKind) -> Result<Arc<setup::Run>, orkivo_core::Error> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(&kind)
+            .cloned()
+            .ok_or(orkivo_core::Error::NotRunning)
+    }
+    /// Waits for `run` off the async runtime, then frees `kind`.
+    async fn finish(
+        &self,
+        kind: ProviderKind,
+        run: Arc<setup::Run>,
+        timeout: Duration,
+        on_line: Channel<String>,
+    ) -> Result<(), orkivo_core::Error> {
+        let waiting = run.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            waiting.wait(timeout, |line| {
+                let _ = on_line.send(line);
+            })
+        })
+        .await;
+        let mut runs = self.0.lock().unwrap();
+        if runs.get(&kind).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+            runs.remove(&kind);
+        }
+        result.map_err(|_| orkivo_core::Error::Io("setup task failed".into()))?
+    }
+    /// App exit: nothing started by setup outlives Orkivo.
+    fn cancel_all(&self) {
+        for run in self.0.lock().unwrap().values() {
+            run.cancel();
+        }
+    }
+}
+
+/// Runs the provider's official installer, which the user confirmed after seeing the command,
+/// then detects the provider again. Installer output streams over `on_line`.
+#[tauri::command]
+async fn install_provider(
+    runs: State<'_, SetupRuns>,
+    kind: ProviderKind,
+    on_line: Channel<String>,
+) -> R<ProviderStatus> {
+    let run = runs.start(kind, || setup::Run::install(kind))?;
+    runs.finish(kind, run, setup::INSTALL_TIMEOUT, on_line)
+        .await?;
+    Ok(provider::detect(kind, provider::search_path().as_deref()))
+}
+
+/// Runs the confirmed executable's own sign-in command, for an Orkivo account's login folder or
+/// (`account_id` None) the provider's default one. Resolves when it exits successfully; Orkivo
+/// never reads what it stores.
+#[tauri::command]
+async fn provider_login(
+    store: State<'_, Store>,
+    runs: State<'_, SetupRuns>,
+    kind: ProviderKind,
+    account_id: Option<String>,
+    on_line: Channel<String>,
+) -> R<()> {
+    let home = account_home(&store, kind, account_id).await?;
+    let profile = store
+        .list_profiles()
+        .await?
+        .into_iter()
+        .find(|p| p.provider_kind == kind.as_str())
+        .ok_or(orkivo_core::Error::NotFound)?;
+    let exe = provider::recheck_executable(
+        std::path::Path::new(&profile.executable_path),
+        &profile.fingerprint,
+    )?;
+    let run = runs.start(kind, || setup::Run::login(kind, &exe.path, home.as_deref()))?;
+    Ok(runs
+        .finish(kind, run, setup::LOGIN_TIMEOUT, on_line)
+        .await?)
+}
+
+/// A code the browser showed, typed into the running sign-in.
+#[tauri::command]
+fn provider_login_input(runs: State<'_, SetupRuns>, kind: ProviderKind, text: String) -> R<()> {
+    Ok(runs.get(kind)?.send(&text)?)
+}
+
+/// Stops the install or sign-in running for `kind`, if any.
+#[tauri::command]
+fn setup_cancel(runs: State<'_, SetupRuns>, kind: ProviderKind) {
+    if let Ok(run) = runs.get(kind) {
+        run.cancel();
+    }
 }
 
 #[tauri::command]
@@ -1962,6 +2076,10 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         list_providers,
         list_connection_profiles,
         confirm_executable,
+        install_provider,
+        provider_login,
+        provider_login_input,
+        setup_cancel,
         start_session,
         attach_session,
         write_session_input,
@@ -2046,9 +2164,17 @@ pub fn claude_usage_statusline() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // Opened from the Dock or a desktop launcher, the app gets a minimal PATH. Sessions, chats
+    // and a CLI's own `#!/usr/bin/env node` must see the same folders detection searches (ADR 0021).
+    #[cfg(unix)]
+    if let Some(path) = provider::search_path() {
+        // SAFETY: first thing in `run`, before Tauri or anything else starts another thread.
+        unsafe { std::env::set_var("PATH", path) };
+    }
     with_commands(tauri::Builder::default())
         .manage(PreviewRoots::default())
         .manage(ChatRuns::default())
+        .manage(SetupRuns::default())
         .register_uri_scheme_protocol(PREVIEW_SCHEME, |ctx, request| {
             preview_response(
                 &ctx.app_handle().state::<PreviewRoots>(),
@@ -2095,6 +2221,11 @@ pub fn run() {
             // Alpha policy: stop all sessions on exit, bounded wait (confirmation is Phase 02).
             if let tauri::RunEvent::Exit = event
                 && let Some(runs) = app.try_state::<ChatRuns>()
+            {
+                runs.cancel_all();
+            }
+            if let tauri::RunEvent::Exit = event
+                && let Some(runs) = app.try_state::<SetupRuns>()
             {
                 runs.cancel_all();
             }
@@ -2213,6 +2344,7 @@ mod tests {
             .manage(HostSlot::default())
             .manage(RemoteWatch::default())
             .manage(ChatRuns::default())
+            .manage(SetupRuns::default())
             .build(mock_context(noop_assets()))
             .unwrap();
         let wv = tauri::WebviewWindowBuilder::new(&app, "main", Default::default())

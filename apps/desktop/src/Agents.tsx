@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Asterisk, Bot, ChevronDown, ChevronRight, CircleCheck, Hexagon, CircleHelp, LoaderCircle, MessagesSquare, SquareTerminal, X } from "lucide-react";
+import { Asterisk, Bot, ChevronDown, ChevronRight, CircleAlert, CircleCheck, Hexagon, CircleHelp, LoaderCircle, MessagesSquare, SquareTerminal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { LiveSession } from "@/Terminal";
 
@@ -141,6 +141,29 @@ export function WorkingChats({ chats, onOpen }: { chats: { id: string; title: st
           ))}
         </ul>
       )}
+    </section>
+  );
+}
+
+export type ErrorNote = { id: string; title: string; message: string };
+
+/** Something went wrong; shown like the other toasts and dismissed after a while. */
+export function ErrorToast({ note, onDismiss }: { note: ErrorNote; onDismiss: (id: string) => void }) {
+  const { id, title, message } = note;
+  useEffect(() => {
+    const timer = window.setTimeout(() => onDismiss(id), TOAST_DURATION_MS);
+    return () => window.clearTimeout(timer);
+  }, [id, onDismiss]);
+  return (
+    <section aria-label="Error" className="pointer-events-auto neo-surface bg-card p-3 text-sm text-card-foreground">
+      <div className="flex items-start gap-2">
+        <CircleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-destructive" />
+        <div role="alert" className="min-w-0 flex-1">
+          <p className="break-words font-semibold">{title}</p>
+          <p className="break-words text-xs text-muted-foreground">{message}</p>
+        </div>
+        <Button variant="ghost" size="icon-xs" aria-label="Dismiss error" onClick={() => onDismiss(id)}><X aria-hidden /></Button>
+      </div>
     </section>
   );
 }
