@@ -1,11 +1,12 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Check, FolderOpen, Trash2, UserPlus } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Check, FolderOpen, LogIn, Trash2, UserPlus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, PROVIDERS, type Account, type ProviderKind } from "@/ipc";
 import { ModelSelect } from "@/ModelSelect";
+import { docsOf, SignInPanel } from "@/Onboarding";
 
 export const selectClass = "h-8 border border-input bg-background px-2 text-sm";
 
@@ -17,6 +18,10 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
   const [folder, setFolder] = useState("");
   const [confirm, setConfirm] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+  // The provider's own sign-in for one account; its output carries the link and any code prompt.
+  const [signIn, setSignIn] = useState<{ account: Account; lines: string[] } | null>(null);
+  const cancelled = useRef(false);
 
   const reload = () => api.listAccounts().then(setItems, (e) => setError(errorMessage(e)));
   useEffect(() => void reload(), []);
@@ -24,9 +29,33 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
     setError(null);
     p.then(reload, (e) => setError(errorMessage(e)));
   };
+  const startSignIn = (account: Account) => {
+    cancelled.current = false;
+    setError(null);
+    setNote("");
+    setSignIn({ account, lines: [] });
+    api.providerLogin(account.providerKind, account.id,
+      (line) => setSignIn((s) => s && { ...s, lines: [...s.lines, line].slice(-50) }))
+      .then(() => setNote(`Signed in to ${account.name}.`),
+        (e) => { if (!cancelled.current) setError(`Sign-in didn't finish: ${errorMessage(e)}`); })
+      .finally(() => setSignIn(null));
+  };
+  const cancelSignIn = () => {
+    if (!signIn) return;
+    cancelled.current = true;
+    void api.setupCancel(signIn.account.providerKind);
+  };
   const add = (e: FormEvent) => {
     e.preventDefault();
-    act(api.addAccount(provider, name.trim(), folder.trim() || null).then(() => (setName(""), setFolder(""))));
+    setError(null);
+    const existing = folder.trim();
+    api.addAccount(provider, name.trim(), existing || null).then((account) => {
+      setName("");
+      setFolder("");
+      void reload();
+      // A new folder has no login yet: sign in right away. An existing folder may already have one.
+      if (!existing) startSignIn(account);
+    }, (e) => setError(errorMessage(e)));
   };
   const pick = () => void api.pickFolder().then((d) => d && setFolder(d), (e) => setError(errorMessage(e)));
 
@@ -36,8 +65,8 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
         <CardHeader>
           <CardTitle>Add an account</CardTitle>
           <CardDescription>
-            Each account is a separate login with its own settings, Skills and plugins. After adding it, start a session with it and
-            sign in there (Claude Code: /login). Orkivo never reads your login.
+            Each account is a separate login with its own settings, Skills and plugins. Adding one opens the provider's sign-in page in
+            your browser. Orkivo never reads your login.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -52,15 +81,27 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
               Name
               <Input aria-label="Account name" placeholder="work" value={name} onChange={(e) => setName(e.target.value)} />
             </label>
-            <div className="flex min-w-64 flex-1 flex-col gap-1 text-sm font-medium">
-              <label htmlFor="account-folder">Existing folder (optional)</label>
-              <div className="flex gap-2">
-                <Input id="account-folder" aria-label="Account folder" placeholder="Leave empty to create a new one" value={folder} onChange={(e) => setFolder(e.target.value)} />
-                <Button type="button" variant="outline" onClick={pick}><FolderOpen aria-hidden /> Choose…</Button>
+            <Button type="submit" disabled={!name.trim() || !!signIn}><UserPlus aria-hidden /> {folder.trim() ? "Add" : "Add and sign in"}</Button>
+            <details className="w-full text-sm" open={!!folder}>
+              <summary className="cursor-pointer text-muted-foreground">Advanced: use a login folder you already have</summary>
+              <div className="mt-2 flex flex-col gap-1">
+                <label htmlFor="account-folder" className="font-medium">Existing folder</label>
+                <div className="flex gap-2">
+                  <Input id="account-folder" aria-label="Account folder" placeholder="Leave empty to create a new one" value={folder} onChange={(e) => setFolder(e.target.value)} />
+                  <Button type="button" variant="outline" onClick={pick}><FolderOpen aria-hidden /> Choose…</Button>
+                </div>
               </div>
-            </div>
-            <Button type="submit" disabled={!name.trim()}><UserPlus aria-hidden /> Add</Button>
+            </details>
           </form>
+          {signIn && (
+            <div role="region" aria-label={`Sign in to ${signIn.account.name}`} className="mt-4 border-t pt-4">
+              <p className="mb-2 text-sm font-medium">Signing in to {signIn.account.name}</p>
+              <SignInPanel docs={docsOf(signIn.account.providerKind)} lines={signIn.lines}
+                onCode={(code) => void api.providerLoginInput(signIn.account.providerKind, code).catch((e) => setError(errorMessage(e)))}
+                onCancel={cancelSignIn} />
+            </div>
+          )}
+          {note && <p role="status" className="mt-3 text-sm text-muted-foreground">{note}</p>}
         </CardContent>
       </Card>
 
@@ -84,6 +125,9 @@ export function Accounts({ providerSetup }: { providerSetup?: ReactNode }) {
                       <span className="font-medium">{a.name}</span>
                       {a.isDefault && <Badge variant="secondary">default</Badge>}
                       <span className="mr-auto break-all font-mono text-xs text-muted-foreground">{a.configDir}</span>
+                      <Button size="sm" variant="outline" disabled={!!signIn} onClick={() => startSignIn(a)}>
+                        <LogIn aria-hidden /> Sign in
+                      </Button>
                       {!a.isDefault && (
                         <Button size="sm" variant="outline" onClick={() => act(api.setDefaultAccount(a.id))}>
                           <Check aria-hidden /> Make default

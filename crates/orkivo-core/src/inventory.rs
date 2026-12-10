@@ -338,6 +338,7 @@ pub(crate) async fn cli_command(
         })?;
     let exe = recheck_executable(Path::new(&profile.executable_path), &profile.fingerprint)?;
     let mut cmd = tokio::process::Command::new(&exe.path);
+    crate::no_window(cmd.as_std_mut());
     cmd.kill_on_drop(true);
     if let Some(d) = config_dir {
         cmd.env(kind.home_env(), d);

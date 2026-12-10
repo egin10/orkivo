@@ -43,6 +43,7 @@ pub async fn list_7z(root: &str, path: &str, limit: usize) -> Result<(Vec<ZipEnt
     let file = resolve_file(root, path)?;
     for exe in ["7zz", "7z", "7za"] {
         let mut command = tokio::process::Command::new(exe);
+        crate::no_window(command.as_std_mut());
         command
             // -p with no password: fail instead of prompting on encrypted headers.
             .args(["l", "-slt", "-ba", "-sccUTF-8", "-p"])

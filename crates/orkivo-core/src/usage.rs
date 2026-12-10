@@ -323,6 +323,7 @@ mod codex {
         let executable =
             recheck_executable(Path::new(&profile.executable_path), &profile.fingerprint)?;
         let mut command = Command::new(executable.path);
+        crate::no_window(command.as_std_mut());
         if let Some(home) = home {
             command.env("CODEX_HOME", home);
         }

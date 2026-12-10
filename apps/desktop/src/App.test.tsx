@@ -277,7 +277,23 @@ beforeEach(() => {
         return '{"ok":true}';
       case "plugin_details":
         return "Component inventory\n  Hooks (1)";
-      case "add_account":
+      case "add_account": {
+        const { provider, name, configDir } = args as { provider: string; name: string; configDir: string | null };
+        return { id: "new1", providerKind: provider, name, configDir: configDir ?? `/data/${name}`, model: null, isDefault: false };
+      }
+      case "provider_login": {
+        // The CLI prints its sign-in link, then finishes once the browser page was opened.
+        (args as { onLine: { onmessage: (line: string) => void } }).onLine.onmessage("Opening https://claude.ai/oauth/authorize?state=t in your browser");
+        return new Promise((resolve) => {
+          const timer = setInterval(() => {
+            if (!calls.some((c) => c.cmd === "open_sign_in_page")) return;
+            clearInterval(timer);
+            resolve(null);
+          }, 10);
+        });
+      }
+      case "open_sign_in_page":
+        return null;
       case "remove_account":
       case "list_ssh_hosts":
         return sshHosts;
@@ -834,6 +850,9 @@ test("checks for updates every 6 hours and does not repeat a dismissed version",
     await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000));
     expect(checks()).toBe(3);
     expect(screen.queryByRole("region", { name: "Orkivo update" })).toBeNull();
+    // Dismissed, the update stays marked beside the version and the marker brings the toast back.
+    fireEvent.click(screen.getByRole("button", { name: "Orkivo v0.1.0 available: show update" }));
+    fireEvent.click(within(await screen.findByRole("region", { name: "Orkivo update" })).getByRole("button", { name: /dismiss|close/i }));
     appRelease = { version: "0.2.0", canInstall: false };
     await act(() => vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000));
     expect(await screen.findByText("Orkivo v0.2.0 available")).toBeVisible();
@@ -860,6 +879,7 @@ test.each([null, { code: "UPDATE_FAILED", message: "No public Orkivo release is 
     expect(screen.getByText("v0.0.1")).toBeVisible();
     expect(screen.queryByRole("region", { name: "Orkivo update" })).toBeNull();
     expect(screen.queryByText(/No public Orkivo|Open releases|Check for updates/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /available: show update/ })).toBeNull();
   },
 );
 
@@ -1145,8 +1165,14 @@ test("Accounts: adds, sets model and removes accounts", async () => {
   expect(screen.getByText("/home/u/codex-cx")).toBeInTheDocument();
   expect(screen.queryByLabelText("Model for cx")).toBeNull();
   await user.type(screen.getByLabelText("Account name"), "home");
-  await user.click(screen.getByRole("button", { name: "Add" }));
+  await user.click(screen.getByRole("button", { name: "Add and sign in" }));
   await waitFor(() => expect(calls).toContainEqual({ cmd: "add_account", args: { provider: "claudeCode", name: "home", configDir: null } }));
+  // A new account signs in right away: the provider's page opens in the browser from here.
+  const panel = await screen.findByRole("region", { name: "Sign in to home" });
+  expect(calls.find((c) => c.cmd === "provider_login")?.args).toMatchObject({ kind: "claudeCode", accountId: "new1" });
+  await user.click(within(panel).getByRole("button", { name: /Open sign-in page/ }));
+  expect(calls.find((c) => c.cmd === "open_sign_in_page")?.args).toEqual({ url: "https://claude.ai/oauth/authorize?state=t" });
+  expect(await screen.findByText("Signed in to home.")).toBeVisible();
   await waitFor(() => expect(screen.getByLabelText("Model for work")).toBeEnabled());
   await user.selectOptions(screen.getByLabelText("Model for work"), "haiku");
   await waitFor(() => expect(calls).toContainEqual({ cmd: "set_account_model", args: { id: "a1", model: "haiku" } }));
