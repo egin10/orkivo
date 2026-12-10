@@ -17,9 +17,9 @@ function Pairs({ legend, names, sep, rows, onChange }: { legend: string; names: 
       <legend className="mb-1">{legend}</legend>
       {rows.map(([k, v], i) => (
         <div key={i} className="flex items-center gap-1">
-          <Input aria-label={`${names} ${i + 1}`} value={k} onChange={(e) => set(i, [e.target.value, v])} className="w-48" />
+          <Input aria-label={`${names} ${i + 1}`} value={k} onChange={(e) => set(i, [e.target.value, v])} className="min-w-0 flex-1" />
           <span aria-hidden>{sep}</span>
-          <Input aria-label={`Value ${i + 1} of ${legend}`} type="password" autoComplete="off" value={v} onChange={(e) => set(i, [k, e.target.value])} />
+          <Input aria-label={`Value ${i + 1} of ${legend}`} type="password" autoComplete="off" value={v} onChange={(e) => set(i, [k, e.target.value])} className="min-w-0 flex-1" />
           <Button type="button" variant="ghost" size="icon" aria-label={`Remove row ${i + 1} of ${legend}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}><X aria-hidden /></Button>
         </div>
       ))}
@@ -112,8 +112,8 @@ export function Mcp() {
 
   const ready = name.trim() && chosen.length > 0 && (type === "http" ? url.trim() : command.trim());
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
-      <Card>
+    <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-1 lg:grid-cols-[3fr_1fr] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+      <Card className="lg:max-h-full lg:self-start lg:overflow-y-auto lg:overscroll-contain">
         <CardHeader className="flex flex-row items-center justify-between gap-2">
           <div className="grid gap-1">
             <CardTitle className="flex items-center gap-2"><Plug aria-hidden className="size-4" /> Installed MCP servers</CardTitle>
@@ -153,7 +153,7 @@ export function Mcp() {
           )}
         </CardContent>
       </Card>
-      <Card>
+      <Card className="lg:max-h-full lg:self-start lg:overflow-y-auto lg:overscroll-contain">
         <CardHeader>
           <CardTitle>Install MCP server</CardTitle>
           <CardDescription>

@@ -138,7 +138,7 @@ export function Databases() {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1 *:shrink-0">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Database aria-hidden className="size-4" /> Databases</CardTitle>
