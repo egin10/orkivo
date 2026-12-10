@@ -1303,9 +1303,11 @@ test("MCP lists each account's servers without values and installs one after rev
     targets: [{ provider: "claudeCode", accountId: null }],
   });
   expect(await screen.findByText("Claude Code · default login: installed")).toBeVisible();
-  vi.spyOn(window, "confirm").mockReturnValue(true);
   await user.click(await screen.findByRole("button", { name: "Remove mintegra-hub from Claude Code · default login" }));
+  expect(calls.some((c) => c.cmd === "mcp_remove")).toBe(false);
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
   expect(calls.find((c) => c.cmd === "mcp_remove")?.args).toMatchObject({ name: "mintegra-hub", target: { provider: "claudeCode", accountId: null } });
+  expect(await screen.findByText("Removed mintegra-hub from Claude Code · default login.")).toBeVisible();
 });
 
 test("databases are always added read-only after reviewing the commands, and the DSN is never echoed", async () => {

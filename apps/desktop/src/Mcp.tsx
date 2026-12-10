@@ -3,6 +3,7 @@ import { Plug, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, PROVIDERS, type Account, type DbhubOutcome, type DbhubTarget, type McpAccount, type McpSpec, type ProviderKind } from "@/ipc";
 
@@ -46,8 +47,11 @@ export function Mcp() {
   const [preview, setPreview] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<DbhubOutcome[] | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
+  // Result of a remove or refresh, shown beside the list rather than under the form.
+  const [notice, setNotice] = useState<{ text: string; failed?: boolean } | null>(null);
 
-  const load = () => api.mcpInstalled().then(setInstalled, (e) => { setInstalled([]); setError(errorMessage(e)); });
+  const load = () => api.mcpInstalled().then(setInstalled, (e) => { setInstalled([]); setNotice({ text: errorMessage(e), failed: true }); });
   const reload = () => { setInstalled(null); void load(); };
   useEffect(() => {
     void load();
@@ -96,15 +100,22 @@ export function Mcp() {
       setBusy(false);
     }
   };
+  // window.confirm shows nothing in the app's webview, so the in-app dialog asks instead.
+  const askRemove = (server: string, target: DbhubTarget) => setConfirm({
+    title: `Remove ${server}?`,
+    description: `Orkivo runs the provider's mcp remove for ${label(target)}. Other accounts keep it.`,
+    action: "Remove", run: () => { setConfirm(null); void remove(server, target); },
+  });
   const remove = async (server: string, target: DbhubTarget) => {
-    if (!window.confirm(`Remove ${server} from ${label(target)}?`)) return;
     setBusy(true);
     setError("");
+    setNotice(null);
     try {
       await api.mcpRemove(server, target);
+      setNotice({ text: `Removed ${server} from ${label(target)}.` });
       reload();
     } catch (failure) {
-      setError(errorMessage(failure));
+      setNotice({ text: `Could not remove ${server}: ${errorMessage(failure)}`, failed: true });
     } finally {
       setBusy(false);
     }
@@ -122,6 +133,7 @@ export function Mcp() {
           <Button variant="outline" size="sm" disabled={installed === null} onClick={reload}><RefreshCw aria-hidden /> Refresh</Button>
         </CardHeader>
         <CardContent>
+          {notice && <p role={notice.failed ? "alert" : "status"} className={`mb-2 text-sm ${notice.failed ? "text-destructive" : "text-muted-foreground"}`}>{notice.text}</p>}
           {installed === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
             <ul aria-label="Accounts" className="grid gap-3">
               {installed.map((acc) => (
@@ -141,7 +153,7 @@ export function Mcp() {
                                 {[s.address, ...s.headerKeys.map((h) => `${h}: ••••`), ...s.envKeys.map((k) => `${k}=••••`)].join("  ")}
                               </code>
                               <Button variant="ghost" size="icon" aria-label={`Remove ${s.name} from ${label(acc.target)}`} title="Remove"
-                                disabled={busy || managed.includes(s.name)} onClick={() => void remove(s.name, acc.target)}><Trash2 aria-hidden /></Button>
+                                disabled={busy || managed.includes(s.name)} onClick={() => askRemove(s.name, acc.target)}><Trash2 aria-hidden /></Button>
                             </li>
                           ))}
                         </ul>
@@ -233,6 +245,7 @@ export function Mcp() {
           )}
         </CardContent>
       </Card>
+      <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
     </div>
   );
 }

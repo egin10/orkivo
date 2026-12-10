@@ -3,6 +3,7 @@ import { Database, Download, Pencil, Trash2, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, PROVIDERS, type Account, type DbhubConnection, type DbhubOutcome, type DbhubShared, type DbhubTarget } from "@/ipc";
 
@@ -22,6 +23,7 @@ export function Databases() {
   const [preview, setPreview] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<DbhubOutcome[] | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // Accounts of one connection being edited: its name and the picked target keys.
   // `preview`: the provider commands Save would run, shown before anything runs.
   const [editing, setEditing] = useState<{ name: string; keys: string[]; before: string[]; preview?: string[] } | null>(null);
@@ -124,8 +126,13 @@ export function Databases() {
     setDsn(c.dsn);
     setShowDsn(true);
   };
+  // window.confirm shows nothing in the app's webview, so the in-app dialog asks instead.
+  const askRemove = (conn: DbhubConnection) => setConfirm({
+    title: `Remove ${conn.name}?`,
+    description: "It is removed from its accounts. The database itself is not touched.",
+    action: "Remove", run: () => { setConfirm(null); void remove(conn); },
+  });
   const remove = async (conn: DbhubConnection) => {
-    if (!window.confirm(`Remove ${conn.name} from its accounts? The database itself is not touched.`)) return;
     setBusy(true);
     try {
       setOutcomes(await api.dbhubRemove(conn.name));
@@ -237,7 +244,7 @@ export function Databases() {
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.targets.map(label).join(", ")}</span>
                       <Button variant="ghost" size="icon" aria-label={`Edit accounts of ${c.name}`} title="Edit accounts" disabled={busy}
                         onClick={() => setEditing(editing?.name === c.name ? null : { name: c.name, keys: c.targets.map(key), before: c.targets.map(key) })}><Pencil aria-hidden /></Button>
-                      <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => void remove(c)}><Trash2 aria-hidden /></Button>
+                      <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => askRemove(c)}><Trash2 aria-hidden /></Button>
                     </div>
                     {editing?.name === c.name && (
                       <fieldset aria-label={`Accounts of ${c.name}`} className="mt-2 grid gap-1 border p-3">
@@ -269,6 +276,7 @@ export function Databases() {
             )}
         </CardContent>
       </Card>
+      <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
     </div>
   );
 }
