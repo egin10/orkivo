@@ -4,6 +4,14 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Changed
+- Settings → Accounts: **Add and sign in** creates the account and opens the provider's sign-in page right away; each account also has **Sign in**. Choosing an existing login folder moved under **Advanced**.
+- A newer Orkivo release stays marked beside the version in the header (**Update vX**) after its notification is dismissed; clicking it shows the notification again.
+
+### Fixed
+- Windows: signing in from onboarding and Accounts opens the sign-in page in the browser (the CLI does not open it there); the sign-in panel also offers **Open sign-in page**. Only `https` links on the provider's sign-in sites are opened.
+- Windows: Git, the provider CLIs and archive previews run without flashing a command prompt window while you navigate.
+
 ## [0.2.1] - 2026-12-10
 
 ### Fixed

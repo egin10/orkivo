@@ -174,7 +174,7 @@ pub fn detect_all() -> Vec<ProviderStatus> {
 }
 
 fn read_version(exe: &Path) -> Option<String> {
-    let mut child = Command::new(exe)
+    let mut child = crate::no_window(&mut Command::new(exe))
         .arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

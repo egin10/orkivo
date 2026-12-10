@@ -18,6 +18,8 @@ const TOOLS: { kind: ProviderKind; label: string; Icon: typeof Asterisk; color: 
     installCmd: "curl -fsSL https://chatgpt.com/codex/install.sh | sh", docs: "https://github.com/openai/codex" },
 ];
 type Tool = (typeof TOOLS)[number];
+/** Setup help for a provider, linked from the sign-in panel. */
+export const docsOf = (k: ProviderKind) => TOOLS.find((t) => t.kind === k)?.docs ?? "";
 type Stage = "idle" | "confirm" | "installing" | "failed" | "signingIn" | "signedIn";
 /** "default" = the provider's own login (no Orkivo account), "new" = name a new one, else an existing account. */
 type Login = "default" | "new" | `account:${string}`;
@@ -434,28 +436,43 @@ function ToolCard({ tool, stage, installed, lines, onAsk, onCancel, onInstall, o
           </div>
         </div>
       )}
-      {view === "signingIn" && <div className="pl-13"><SignInPanel tool={tool} lines={lines} onCode={onCode} onCancel={onCancelSignIn} /></div>}
+      {view === "signingIn" && <div className="pl-13"><SignInPanel docs={tool.docs} lines={lines} onCode={onCode} onCancel={onCancelSignIn} /></div>}
     </div>
   );
 }
 
+// Windows: the CLI started in Orkivo's hidden terminal may not open the browser itself.
+const OPENS_LINK_ITSELF = /Windows/i.test(navigator.userAgent);
+
 /** While the CLI's own sign-in runs: the browser does the work; a code it shows can be pasted here. */
-function SignInPanel({ tool, lines, onCode, onCancel }: { tool: Tool; lines: string[]; onCode: (code: string) => void; onCancel: () => void }) {
+export function SignInPanel({ docs, lines, onCode, onCancel }: { docs: string; lines: string[]; onCode: (code: string) => void; onCancel: () => void }) {
   const [code, setCode] = useState("");
   const [copied, setCopied] = useState(false);
   const url = [...lines].reverse().map((l) => l.match(URL_RE)?.[0]).find(Boolean);
+  const opened = useRef("");
+  useEffect(() => {
+    if (!url || !OPENS_LINK_ITSELF || opened.current === url) return;
+    opened.current = url;
+    void api.openSignInPage(url).catch(() => {});
+  }, [url]);
   return (
     <form className="flex animate-in flex-col gap-3 duration-200 fade-in"
       onSubmit={(e) => { e.preventDefault(); if (code.trim()) { onCode(code.trim()); setCode(""); } }}>
       <p className="text-xs text-muted-foreground">
         Your browser should open. Finish signing in there, then come back.{" "}
         {url ? (
-          <button type="button" className="inline-flex items-center gap-1 underline underline-offset-4 hover:text-foreground"
-            onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true), () => {})}>
-            {copied ? "Link copied" : "Copy sign-in link"} <Copy aria-hidden className="size-3" />
-          </button>
+          <span className="inline-flex flex-wrap items-center gap-3">
+            <button type="button" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4"
+              onClick={() => void api.openSignInPage(url).catch(() => {})}>
+              Open sign-in page <ExternalLink aria-hidden className="size-3" />
+            </button>
+            <button type="button" className="inline-flex items-center gap-1 underline underline-offset-4 hover:text-foreground"
+              onClick={() => void navigator.clipboard?.writeText(url).then(() => setCopied(true), () => {})}>
+              {copied ? "Link copied" : "Copy sign-in link"} <Copy aria-hidden className="size-3" />
+            </button>
+          </span>
         ) : (
-          <a href={tool.docs} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-4 hover:text-foreground">
+          <a href={docs} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline underline-offset-4 hover:text-foreground">
             Help <ExternalLink aria-hidden className="size-3" />
           </a>
         )}
@@ -559,7 +576,7 @@ function AddAccountCard({ tool, checked, onSelect, another, name, onName, accoun
               <Button size="sm" disabled={!account && !isAccountName(name)} onClick={onSignIn}><LogIn aria-hidden /> Sign in</Button>
             </div>
           )}
-          {stage === "signingIn" && <SignInPanel tool={tool} lines={lines} onCode={onCode} onCancel={onCancel} />}
+          {stage === "signingIn" && <SignInPanel docs={tool.docs} lines={lines} onCode={onCode} onCancel={onCancel} />}
         </div>
       )}
     </div>

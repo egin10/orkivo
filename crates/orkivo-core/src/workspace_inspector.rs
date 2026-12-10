@@ -377,6 +377,7 @@ pub fn list_directory(root: &str, directory: &str) -> Result<DirectoryListing> {
 
 async fn git(root: &Path, args: &[&str]) -> Result<Option<String>> {
     let mut command = Command::new("git");
+    crate::no_window(command.as_std_mut());
     command
         .current_dir(root)
         // Ignore Git-specific environment overrides (alternate worktrees, indexes and config).

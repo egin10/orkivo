@@ -21,6 +21,17 @@ pub mod workspace_inspector;
 
 use std::fmt;
 
+/// Windows: a console program started from the GUI would flash a cmd window; start it hidden.
+pub fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// Errors carry a stable machine code; messages never include secrets.
 #[derive(Debug)]
 pub enum Error {

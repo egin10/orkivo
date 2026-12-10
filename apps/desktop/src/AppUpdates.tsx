@@ -12,6 +12,8 @@ type Status = "checking" | "ready" | "installing" | "installed" | "failed";
 export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolean; toastRoot: HTMLElement | null }) {
   const [version, setVersion] = useState<string>();
   const [release, setRelease] = useState<AppRelease | null>(null);
+  // The newest release found; stays marked beside the version after the toast is dismissed.
+  const [available, setAvailable] = useState<AppRelease | null>(null);
   const [status, setStatus] = useState<Status>("ready");
   const [message, setMessage] = useState("");
   // A dismissed version is not shown again by the periodic check; a newer one is.
@@ -23,6 +25,7 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
     try {
       const latest = await api.checkAppUpdate();
       setRelease(latest);
+      setAvailable(latest);
       setStatus("ready");
     } catch {
       setRelease(null);
@@ -37,7 +40,9 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
     }, () => {});
     const poll = () => void api.checkAppUpdate().then((latest) => {
       // A failed or empty check keeps any release already shown.
-      if (current && latest && latest.version !== dismissed.current) setRelease(latest);
+      if (!current || !latest) return;
+      setAvailable(latest);
+      if (latest.version !== dismissed.current) setRelease(latest);
     }, () => {});
     poll();
     // Long-running windows still hear about new releases.
@@ -71,7 +76,18 @@ export function AppUpdates({ sessionActive, toastRoot }: { sessionActive: boolea
 
   return (
     <>
-      {version && <p aria-label="Installed Orkivo version" className="relative mt-1.5 font-mono text-xs font-normal tracking-normal">v{version}</p>}
+      {version && (
+        <p className="relative mt-1.5 flex items-center justify-end gap-2 font-mono text-xs font-normal tracking-normal">
+          {available && status !== "installed" && (
+            <button type="button" aria-label={`Orkivo v${available.version} available: show update`}
+              className="inline-flex items-center gap-1 rounded-sm bg-primary px-1.5 py-0.5 text-primary-foreground hover:opacity-90"
+              onClick={() => { dismissed.current = null; setRelease(available); }}>
+              <span aria-hidden className="size-1.5 rounded-full bg-current" /> Update v{available.version}
+            </button>
+          )}
+          <span aria-label="Installed Orkivo version">v{version}</span>
+        </p>
+      )}
       {release && toastRoot && createPortal(
         <section aria-label="Orkivo update" className="pointer-events-auto border border-border bg-card p-3 text-sm text-card-foreground shadow-lg">
           <div className="flex items-start justify-between gap-3">

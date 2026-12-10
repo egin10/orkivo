@@ -1167,6 +1167,43 @@ async fn provider_login(
         .await?)
 }
 
+/// Sites a provider's own sign-in sends the browser to; nothing else is opened from its output.
+const SIGN_IN_HOSTS: &[&str] = &[
+    "claude.ai",
+    "claude.com",
+    "anthropic.com",
+    "openai.com",
+    "chatgpt.com",
+];
+
+/// True for an `https` link on a provider's sign-in site (or a subdomain), without user info.
+fn is_sign_in_url(url: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    u.scheme() == "https"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.host_str().is_some_and(|h| {
+            SIGN_IN_HOSTS
+                .iter()
+                .any(|s| h == *s || h.ends_with(&format!(".{s}")))
+        })
+}
+
+/// Opens the sign-in link the CLI printed in the default browser (Windows: the CLI started in
+/// Orkivo's terminal may not open it itself).
+#[tauri::command]
+fn open_sign_in_page<Rt: tauri::Runtime>(app: tauri::AppHandle<Rt>, url: String) -> R<()> {
+    use tauri_plugin_opener::OpenerExt;
+    if !is_sign_in_url(&url) {
+        return Err(orkivo_core::Error::InvalidInput("not a sign-in link".into()).into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| orkivo_core::Error::Io(e.to_string()).into())
+}
+
 /// A code the browser showed, typed into the running sign-in.
 #[tauri::command]
 fn provider_login_input(runs: State<'_, SetupRuns>, kind: ProviderKind, text: String) -> R<()> {
@@ -2011,6 +2048,7 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
     builder.invoke_handler(tauri::generate_handler![
         updates::check_app_update,
         updates::open_app_releases,
+        open_sign_in_page,
         updates::install_app_update,
         list_accounts,
         add_account,
@@ -2243,6 +2281,27 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_provider_sign_in_links_are_opened() {
+        assert!(is_sign_in_url(
+            "https://claude.ai/oauth/authorize?code=true&state=x"
+        ));
+        assert!(is_sign_in_url(
+            "https://auth.openai.com/oauth/authorize?x=1"
+        ));
+        for bad in [
+            "http://claude.ai/oauth",
+            "https://claude.ai.evil.com/",
+            "https://evilclaude.ai/",
+            "https://user@claude.ai/",
+            "file:///C:/Windows/System32/cmd.exe",
+            "https://example.com/?claude.ai",
+            "not a url",
+        ] {
+            assert!(!is_sign_in_url(bad), "{bad}");
+        }
+    }
     use tauri::ipc::{CallbackFn, InvokeBody};
     use tauri::test::{INVOKE_KEY, get_ipc_response, mock_builder, mock_context, noop_assets};
     use tauri::webview::InvokeRequest;
