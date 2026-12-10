@@ -3,13 +3,14 @@ import { Database, Download, Pencil, Trash2, Upload } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog, type ConfirmRequest } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { api, errorMessage, PROVIDERS, type Account, type DbhubConnection, type DbhubOutcome, type DbhubShared, type DbhubTarget } from "@/ipc";
 
 const key = (t: DbhubTarget) => `${t.provider}/${t.accountId ?? ""}`;
 
 /** Database connections through DBHub (an MCP server) for chosen provider accounts; always read-only (ADR 0019). */
-export function Databases({ onChange }: { onChange?: (count: number) => void } = {}) {
+export function Databases() {
   const [connections, setConnections] = useState<DbhubConnection[] | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [error, setError] = useState("");
@@ -22,11 +23,11 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
   const [preview, setPreview] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [outcomes, setOutcomes] = useState<DbhubOutcome[] | null>(null);
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   // Accounts of one connection being edited: its name and the picked target keys.
   // `preview`: the provider commands Save would run, shown before anything runs.
   const [editing, setEditing] = useState<{ name: string; keys: string[]; before: string[]; preview?: string[] } | null>(null);
   const reload = () => api.dbhubList().then(setConnections, (e) => setError(errorMessage(e)));
-  useEffect(() => { if (connections) onChange?.(connections.length); }, [connections, onChange]);
   useEffect(() => {
     void reload();
     void api.listAccounts().then(setAccounts, () => {});
@@ -125,8 +126,13 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
     setDsn(c.dsn);
     setShowDsn(true);
   };
+  // window.confirm shows nothing in the app's webview, so the in-app dialog asks instead.
+  const askRemove = (conn: DbhubConnection) => setConfirm({
+    title: `Remove ${conn.name}?`,
+    description: "It is removed from its accounts. The database itself is not touched.",
+    action: "Remove", run: () => { setConfirm(null); void remove(conn); },
+  });
   const remove = async (conn: DbhubConnection) => {
-    if (!window.confirm(`Remove ${conn.name} from its accounts? The database itself is not touched.`)) return;
     setBusy(true);
     try {
       setOutcomes(await api.dbhubRemove(conn.name));
@@ -139,7 +145,7 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1">
+    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-1 *:shrink-0">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Database aria-hidden className="size-4" /> Databases</CardTitle>
@@ -238,7 +244,7 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{c.targets.map(label).join(", ")}</span>
                       <Button variant="ghost" size="icon" aria-label={`Edit accounts of ${c.name}`} title="Edit accounts" disabled={busy}
                         onClick={() => setEditing(editing?.name === c.name ? null : { name: c.name, keys: c.targets.map(key), before: c.targets.map(key) })}><Pencil aria-hidden /></Button>
-                      <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => void remove(c)}><Trash2 aria-hidden /></Button>
+                      <Button variant="ghost" size="icon" aria-label={`Remove ${c.name}`} title="Remove" disabled={busy} onClick={() => askRemove(c)}><Trash2 aria-hidden /></Button>
                     </div>
                     {editing?.name === c.name && (
                       <fieldset aria-label={`Accounts of ${c.name}`} className="mt-2 grid gap-1 border p-3">
@@ -270,6 +276,7 @@ export function Databases({ onChange }: { onChange?: (count: number) => void } =
             )}
         </CardContent>
       </Card>
+      <ConfirmDialog request={confirm} onCancel={() => setConfirm(null)} />
     </div>
   );
 }

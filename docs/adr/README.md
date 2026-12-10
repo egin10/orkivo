@@ -11,3 +11,4 @@ Create numbered ADRs as decisions are validated. Each ADR records context, decis
 [ADR 0019](0019-dbhub-databases.md) gives agents database access through DBHub, read-only by default; the connection string stays in a private file.
 [ADR 0020](0020-chats-through-provider-clis.md) adds Chats for everyday users through the Claude Code and Codex CLIs, replacing the API-key chat of ADR 0007.
 [ADR 0021](0021-first-run-onboarding.md) adds first-run onboarding: detect or install Claude Code / Codex with their official installers, sign in through the CLI, pick a login and a first project.
+[ADR 0022](0022-mcp-servers-in-settings.md) adds Settings → MCP: list each account's MCP servers and install one into several accounts through the provider CLI.

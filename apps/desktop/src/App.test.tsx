@@ -350,6 +350,18 @@ beforeEach(() => {
         return { id: "c1", provider: "claudeCode", accountId: null, model: "", folder: "/data/chats/files/c1", title: text, session: "s1", updatedAt: 2,
           messages: [{ role: "user", text, steps: [], error: null }, { role: "assistant", text: "The **budget** is `120`.", steps: [{ kind: "read", label: "Read notes.txt" }], error: null }] };
       }
+      case "mcp_installed":
+        return [
+          { target: { provider: "claudeCode", accountId: null }, error: null,
+            servers: [{ name: "mintegra-hub", transport: "http", address: "http://127.0.0.1:8080/mcp", envKeys: [], headerKeys: ["Authorization"] }] },
+          { target: { provider: "codex", accountId: null }, error: null, servers: [] },
+        ];
+      case "mcp_preview":
+        return ["claude mcp add --scope user --transport http docs https://docs.example/mcp --header Authorization: ••••"];
+      case "mcp_install":
+        return (args as { targets: { provider: string; accountId: string | null }[] }).targets.map((target) => ({ target, ok: true, message: "" }));
+      case "mcp_remove":
+        return null;
       case "dbhub_list":
         return dbhubConnections;
       case "dbhub_export":
@@ -1262,11 +1274,48 @@ test("Skills: install a picked folder into chosen accounts", async () => {
   ]));
 });
 
+test("MCP lists each account's servers without values and installs one after review", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  const tabs = within(screen.getByRole("tablist", { name: "Settings sections" })).getAllByRole("tab").map((t) => t.textContent);
+  expect(tabs.indexOf("MCP")).toBe(tabs.indexOf("Accounts") + 1);
+  await user.click(screen.getByRole("tab", { name: "MCP" }));
+  const claude = await screen.findByRole("region", { name: "Claude Code · default login" });
+  expect(claude).toHaveTextContent("mintegra-hub");
+  expect(claude).toHaveTextContent("Authorization: ••••");
+  expect(screen.getByRole("region", { name: "Codex CLI · default login" })).toHaveTextContent("No MCP servers.");
+  const form = screen.getByRole("form", { name: "Install MCP server" });
+  await user.click(within(form).getByRole("checkbox", { name: "Claude Code · default login" }));
+  await user.type(within(form).getByRole("textbox", { name: "Name" }), "docs");
+  await user.type(within(form).getByRole("textbox", { name: /^URL/ }), "https://docs.example/mcp");
+  await user.click(within(form).getByRole("button", { name: "Add header" }));
+  await user.type(within(form).getByRole("textbox", { name: "Header 1" }), "Authorization");
+  await user.type(within(form).getByLabelText("Value 1 of Headers"), "Bearer s3cret");
+  await user.click(within(form).getByRole("button", { name: "Review" }));
+  const review = await screen.findByRole("region", { name: "Review MCP server" });
+  expect(review).not.toHaveTextContent("s3cret");
+  expect(calls.some((c) => c.cmd === "mcp_install")).toBe(false);
+  await user.click(within(review).getByRole("button", { name: "Install" }));
+  expect(calls.find((c) => c.cmd === "mcp_install")?.args).toMatchObject({
+    name: "docs",
+    spec: { type: "http", url: "https://docs.example/mcp", headers: [["Authorization", "Bearer s3cret"]] },
+    targets: [{ provider: "claudeCode", accountId: null }],
+  });
+  expect(await screen.findByText("Claude Code · default login: installed")).toBeVisible();
+  await user.click(await screen.findByRole("button", { name: "Remove mintegra-hub from Claude Code · default login" }));
+  expect(calls.some((c) => c.cmd === "mcp_remove")).toBe(false);
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove" }));
+  expect(calls.find((c) => c.cmd === "mcp_remove")?.args).toMatchObject({ name: "mintegra-hub", target: { provider: "claudeCode", accountId: null } });
+  expect(await screen.findByText("Removed mintegra-hub from Claude Code · default login.")).toBeVisible();
+});
+
 test("databases are always added read-only after reviewing the commands, and the DSN is never echoed", async () => {
   const user = userEvent.setup();
   render(<App />);
-  await userEvent.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Databases" }));
-  const form = screen.getByRole("form", { name: "Add database" });
+  await userEvent.click(screen.getByRole("button", { name: "Settings" }));
+  await userEvent.click(screen.getByRole("tab", { name: "Databases" }));
+  const form = await screen.findByRole("form", { name: "Add database" });
   expect(within(form).queryByRole("checkbox", { name: /Read-only/ })).toBeNull();
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "prod-db");
   await user.type(within(form).getByLabelText(/Connection string/), "postgres://ro:s3cret@localhost/app");
@@ -1282,7 +1331,7 @@ test("databases are always added read-only after reviewing the commands, and the
   });
   const list = await screen.findByRole("list", { name: "Database connections" });
   expect(within(list).getByText("read-only")).toBeVisible();
-  // A second connection is added alongside the first; the sidebar counts both.
+  // A second connection is added alongside the first.
   await user.type(within(form).getByRole("textbox", { name: "Name" }), "analytics");
   await user.type(within(form).getByLabelText(/Connection string/), "mysql://ro:pw@db/stats");
   await user.click(within(form).getByRole("checkbox", { name: "Claude Code · default login" }));
@@ -1290,7 +1339,6 @@ test("databases are always added read-only after reviewing the commands, and the
   await user.click(within(await screen.findByRole("region", { name: "Review database" })).getByRole("button", { name: "Add database" }));
   expect(await within(list).findByText("analytics")).toBeVisible();
   expect(within(list).getByText("prod-db")).toBeVisible();
-  expect(await screen.findByLabelText("2 DBHub connections")).toHaveTextContent("2");
   expect(document.body.textContent).not.toContain("s3cret");
   // Another account can be given an existing connection without its DSN.
   await user.click(within(list).getByRole("button", { name: "Edit accounts of prod-db" }));

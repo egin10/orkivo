@@ -14,7 +14,7 @@ use orkivo_core::storage::{
 };
 use orkivo_core::usage;
 use orkivo_core::workspace_inspector::{self, Change, DirectoryListing};
-use orkivo_core::{cli_chat, dbhub, setup};
+use orkivo_core::{cli_chat, dbhub, mcp_servers, setup};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -771,6 +771,113 @@ async fn dbhub_remove<Rt: tauri::Runtime>(
     }
     dbhub::delete_files(&dir, &conn.name)?;
     Ok(outcomes)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpAccount {
+    target: dbhub::Target,
+    servers: Vec<mcp_servers::Server>,
+    error: Option<String>,
+}
+
+/// MCP servers of every account: each provider's default login, then the added accounts.
+#[tauri::command]
+async fn mcp_installed(store: State<'_, Store>) -> R<Vec<McpAccount>> {
+    let mut targets: Vec<dbhub::Target> = ProviderKind::ALL
+        .into_iter()
+        .map(|provider| dbhub::Target {
+            provider,
+            account_id: None,
+        })
+        .collect();
+    for a in store.list_accounts().await? {
+        if let Some(provider) = ProviderKind::parse(&a.provider_kind) {
+            targets.push(dbhub::Target {
+                provider,
+                account_id: Some(a.id),
+            });
+        }
+    }
+    let mut out = Vec::new();
+    for target in targets {
+        let result = match account_home(&store, target.provider, target.account_id.clone()).await {
+            Ok(home) => mcp_servers::installed(&store, target.provider, home.as_deref())
+                .await
+                .map_err(|e| e.to_string()),
+            Err(e) => Err(e.message),
+        };
+        let (servers, error) = match result {
+            Ok(servers) => (servers, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        out.push(McpAccount {
+            target,
+            servers,
+            error,
+        });
+    }
+    Ok(out)
+}
+
+/// The commands `mcp_install` would run, with env and header values masked.
+#[tauri::command]
+fn mcp_preview(
+    name: String,
+    spec: mcp_servers::Spec,
+    targets: Vec<dbhub::Target>,
+) -> R<Vec<String>> {
+    let name = mcp_servers::check_name(&name)?;
+    mcp_servers::check(&spec)?;
+    let shown = mcp_servers::masked(&spec);
+    targets
+        .iter()
+        .map(|t| {
+            let args = mcp_servers::add_args(t.provider, name, &shown)?;
+            Ok(format!("{} {}", t.provider.executable(), args.join(" ")))
+        })
+        .collect::<Result<_, orkivo_core::Error>>()
+        .map_err(Into::into)
+}
+
+/// Adds the server to each account; one failed account does not stop the others.
+#[tauri::command]
+async fn mcp_install(
+    store: State<'_, Store>,
+    name: String,
+    spec: mcp_servers::Spec,
+    targets: Vec<dbhub::Target>,
+) -> R<Vec<DbhubOutcome>> {
+    let name = mcp_servers::check_name(&name)?.to_owned();
+    mcp_servers::check(&spec)?;
+    if targets.is_empty() {
+        return Err(orkivo_core::Error::InvalidInput("choose at least one account".into()).into());
+    }
+    let mut outcomes = Vec::new();
+    for target in targets {
+        let result = match account_home(&store, target.provider, target.account_id.clone()).await {
+            Ok(home) => {
+                mcp_servers::install(&store, target.provider, home.as_deref(), &name, &spec)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.message),
+        };
+        outcomes.push(DbhubOutcome {
+            target,
+            ok: result.is_ok(),
+            message: result.err().unwrap_or_default(),
+        });
+    }
+    Ok(outcomes)
+}
+
+/// Removes one server from one account.
+#[tauri::command]
+async fn mcp_remove(store: State<'_, Store>, name: String, target: dbhub::Target) -> R<()> {
+    let home = account_home(&store, target.provider, target.account_id).await?;
+    mcp_servers::uninstall(&store, target.provider, home.as_deref(), &name).await?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -2100,6 +2207,10 @@ fn with_commands<Rt: tauri::Runtime>(builder: tauri::Builder<Rt>) -> tauri::Buil
         dbhub_preview,
         dbhub_add,
         dbhub_remove,
+        mcp_installed,
+        mcp_preview,
+        mcp_install,
+        mcp_remove,
         dbhub_set_targets,
         dbhub_export,
         dbhub_open_import,
