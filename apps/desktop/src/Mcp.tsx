@@ -123,7 +123,7 @@ export function Mcp() {
 
   const ready = name.trim() && chosen.length > 0 && (type === "http" ? url.trim() : command.trim());
   return (
-    <div className="grid min-h-0 flex-1 content-start gap-4 overflow-y-auto overscroll-contain p-1 lg:grid-cols-[3fr_1fr] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+    <div className="grid min-h-0 flex-1 auto-rows-max grid-cols-[minmax(0,1fr)] content-start gap-4 overflow-y-auto overscroll-contain p-1 lg:auto-rows-auto lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
       <Card className="lg:max-h-full lg:self-start lg:overflow-y-auto lg:overscroll-contain">
         <CardHeader className="flex flex-row items-center justify-between gap-2">
           <div className="grid gap-1">
@@ -135,10 +135,10 @@ export function Mcp() {
         <CardContent>
           {notice && <p role={notice.failed ? "alert" : "status"} className={`mb-2 text-sm ${notice.failed ? "text-destructive" : "text-muted-foreground"}`}>{notice.text}</p>}
           {installed === null ? <p className="text-sm text-muted-foreground">Loading…</p> : (
-            <ul aria-label="Accounts" className="grid gap-3">
+            <ul aria-label="Accounts" className="grid grid-cols-[minmax(0,1fr)] gap-3">
               {installed.map((acc) => (
                 <li key={key(acc.target)}>
-                  <section aria-label={label(acc.target)} className="grid gap-1 text-sm">
+                  <section aria-label={label(acc.target)} className="grid grid-cols-[minmax(0,1fr)] gap-1 text-sm">
                     <h3 className="font-medium">{label(acc.target)}</h3>
                     {acc.error ? <p className="text-xs text-muted-foreground">Not read: {acc.error}</p>
                       : acc.servers.length === 0 ? <p className="text-xs text-muted-foreground">No MCP servers.</p>

@@ -4,11 +4,16 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Added
 - Settings → **MCP**: see the MCP servers each Claude Code and Codex account has, install a server (HTTP with headers, or a local command with environment variables) into one or more accounts after reviewing the commands, and remove one from an account.
 
 ### Changed
 - Databases moved from the sidebar to a **Databases** tab in Settings.
+
+### Fixed
+- Removing a database connection asked for confirmation with a dialog that never appeared in the app, so nothing happened; it now uses Orkivo's own dialog.
 
 ## [0.2.2] - 2026-12-10
 
