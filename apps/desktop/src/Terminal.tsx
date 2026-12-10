@@ -14,6 +14,7 @@ import {
   api,
   errorMessage,
   isIpcError,
+  needsReconfirm,
   type ConnectionProfile,
   type ProviderKind,
   type SessionEvent,
@@ -341,7 +342,7 @@ export function SessionTerminal({
       c.activity.dispose();
       dropMain();
       setStatus(`Failed: ${errorMessage(e)}`);
-      if (isIpcError(e) && (e.code === "EXECUTABLE_CHANGED" || e.code === "EXECUTABLE_UNTRUSTED")) {
+      if (needsReconfirm(e)) {
         setReconfirm(selection.providerKind);
       }
     }

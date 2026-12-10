@@ -683,6 +683,8 @@ pub async fn send(
     }
     let mut chat = get(dir, id)?;
     validate_dir(&chat.folder)?;
+    // A missing or replaced CLI fails here with its code, before the message is stored.
+    cli_command(store, chat.provider, home).await?;
     let private = private_dir(dir, &chat.id);
     let copied = copy_attachments(&private, attachments)?;
     let names: Vec<String> = copied
@@ -1269,5 +1271,45 @@ mod tests {
         );
         delete(dir.path(), &c.id).unwrap();
         assert!(list(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn send_refuses_a_vanished_cli_before_storing_the_message() {
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let store = Store::open(&data.path().join("db")).await.unwrap();
+        // The confirmed CLI was removed, e.g. an old version deleted by the CLI's own updater.
+        store
+            .upsert_profile(
+                ProviderKind::ClaudeCode,
+                "Claude Code",
+                "/nonexistent/claude",
+                "fp",
+            )
+            .await
+            .unwrap();
+        let c = create(
+            data.path(),
+            &data.path().join("files"),
+            ProviderKind::ClaudeCode,
+            None,
+            "",
+            folder.path().to_str(),
+        )
+        .unwrap();
+        let e = send(
+            &store,
+            data.path(),
+            &c.id,
+            None,
+            "hi",
+            &[],
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, Error::ExecutableUntrusted(_)), "{e:?}");
+        assert!(get(data.path(), &c.id).unwrap().messages.is_empty());
     }
 }

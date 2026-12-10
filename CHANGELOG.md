@@ -4,6 +4,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- Chats: when the confirmed Claude Code or Codex CLI is gone or was replaced (for example an old version removed by the CLI's own updater), sending a message and the model menu show **Confirm … again** instead of only an error, and the message is not stored as a failed reply.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

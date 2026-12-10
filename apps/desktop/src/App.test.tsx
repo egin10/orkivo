@@ -78,6 +78,9 @@ let documentsDir: string | null = null;
 let mockConfirmError: unknown = null;
 let accounts: unknown[] = [];
 let sshHosts: { id: string; name: string; destination: string; port: number | null }[] = [];
+// The confirmed CLI is gone (e.g. removed by its updater) until it is confirmed again.
+let cliGone = false;
+const cliGoneError = { code: "EXECUTABLE_UNTRUSTED", message: "/old/claude: cannot be resolved" };
 
 beforeEach(() => {
   documentsDir = null;
@@ -91,6 +94,7 @@ beforeEach(() => {
     { id: "c1", providerKind: "codex", name: "cx", configDir: "/home/u/codex-cx", model: null, isDefault: true },
   ];
   sshHosts = [];
+  cliGone = false;
   workspaces = [];
   profiles = [];
   calls = [];
@@ -150,6 +154,7 @@ beforeEach(() => {
         return [];
       case "confirm_executable":
         if (mockConfirmError) throw mockConfirmError;
+        cliGone = false;
         profiles = [profile];
         return profile;
       case "list_workspace_files":
@@ -309,6 +314,7 @@ beforeEach(() => {
       case "chat_pick_files":
         return ["/home/u/notes.txt"];
       case "chat_send": {
+        if (cliGone) throw cliGoneError;
         const { text, onEvent } = args as { text: string; onEvent: { onmessage: (e: unknown) => void } };
         if (text.startsWith("ask:")) {
           onEvent.onmessage({ kind: "permission", id: "q1", tool: "AskUserQuestion", step: { kind: "tool", label: "Used AskUserQuestion" }, detail: "{}",
@@ -354,6 +360,7 @@ beforeEach(() => {
         return host;
       }
       case "list_models":
+        if (cliGone) throw cliGoneError;
         return (args as { provider: string }).provider === "codex"
           ? [{ id: "gpt-test", displayName: "GPT Test", description: null, isDefault: true }]
           : ["opus", "sonnet", "haiku"].map((id) => ({ id, displayName: id, description: id === "sonnet" ? "Everyday tasks" : null, isDefault: false }));
@@ -1433,4 +1440,25 @@ test("onboarding errors show as a toast above the setup screen", async () => {
   expect(within(toast).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
   await user.click(within(toast).getByRole("button", { name: "Dismiss error" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Error" })).toBeNull());
+});
+
+test("Chats: a vanished CLI offers to confirm it again, in the reply and in the model menu", async () => {
+  localStorage.removeItem("orkivo.chats.open");
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(within(screen.getByRole("navigation", { name: "Main" })).getByRole("button", { name: "Chats" }));
+  await user.click(await screen.findByRole("button", { name: /Choose folder/ }));
+  cliGone = true;
+  await user.type(screen.getByRole("textbox", { name: "Message" }), "hi{Enter}");
+  expect(await screen.findByText("/old/claude: cannot be resolved")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Confirm Claude Code again" }));
+  await waitFor(() => expect(screen.queryByText("/old/claude: cannot be resolved")).toBeNull());
+  expect(calls.filter((c) => c.cmd === "confirm_executable")).toHaveLength(1);
+  // The model list fails the same way; its menu offers the same fix and then lists the models.
+  cliGone = true;
+  await user.click(within(screen.getByRole("region", { name: /^Chat:/ })).getByRole("button", { name: /^Model and account/ }));
+  await user.click(await screen.findByRole("menuitem", { name: "Refresh model list" }));
+  expect(await screen.findByText(/Model list unavailable: \/old\/claude: cannot be resolved/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Confirm Claude Code again" }));
+  expect(await screen.findByRole("menuitemradio", { name: /^sonnet/ })).toBeVisible();
 });

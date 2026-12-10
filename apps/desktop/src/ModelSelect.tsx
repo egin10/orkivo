@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Check, ChevronDown, Loader2, RotateCw } from "lucide-react";
-import { api, errorMessage, type ModelInfo, type ProviderKind } from "@/ipc";
+import { api, errorMessage, needsReconfirm, PROVIDERS, type ModelInfo, type ProviderKind } from "@/ipc";
 import { cn } from "cn";
 import { ProviderIcon } from "@/ProviderIcon";
 
@@ -19,7 +19,7 @@ function loadModels(provider: ProviderKind, accountId: string | null) {
   return request;
 }
 
-type State = { key: string; models?: ModelInfo[]; error?: string };
+type State = { key: string; models?: ModelInfo[]; error?: string; reconfirm?: boolean };
 
 /** The login's model list; `refresh` asks the provider again, e.g. after a CLI update. */
 function useModels(provider: ProviderKind, accountId: string | null) {
@@ -30,12 +30,27 @@ function useModels(provider: ProviderKind, accountId: string | null) {
     let active = true;
     loadModels(provider, accountId).then(
       (models) => { if (active) setState({ key, models }); },
-      (error) => { if (active) setState({ key, error: `Model list unavailable: ${errorMessage(error)}` }); },
+      (error) => { if (active) setState({ key, error: `Model list unavailable: ${errorMessage(error)}`, reconfirm: needsReconfirm(error) }); },
     );
     return () => { active = false; };
   }, [provider, accountId, key, attempt]);
   const current = state.key === key ? state : { key };
   return { ...current, refresh: () => { cache.delete(key); setState({ key }); setAttempt((n) => n + 1); } };
+}
+
+/** Confirms the CLI found on PATH again, e.g. after an update replaced the confirmed one. */
+export function ConfirmAgain({ provider, onDone }: { provider: ProviderKind; onDone: () => void }) {
+  const [failed, setFailed] = useState("");
+  const name = PROVIDERS.find((p) => p.kind === provider)?.label ?? provider;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <button type="button" className="rounded-md border px-2 py-0.5 text-xs text-foreground hover:bg-accent"
+        onClick={() => void api.confirmExecutable(provider).then(() => { setFailed(""); onDone(); }, (e) => setFailed(errorMessage(e)))}>
+        Confirm {name} again
+      </button>
+      {failed && <span role="alert" className="text-xs text-destructive">{failed}</span>}
+    </span>
+  );
 }
 
 /** Model picker filled from the provider. Falls back to free text when the list is unavailable. */
@@ -55,6 +70,7 @@ export function ModelSelect({ provider, accountId, value, onChange, defaultLabel
       <span className="flex min-w-0 flex-col gap-0.5">
         <CustomModel ariaLabel={ariaLabel} className={className} value={value} placeholder={defaultLabel} title={current.error} onChange={onChange} />
         <span className="text-xs font-normal text-muted-foreground">{current.error}</span>
+        {current.reconfirm && <ConfirmAgain provider={provider} onDone={current.refresh} />}
       </span>
     );
   }
@@ -184,6 +200,7 @@ export function ModelPicker({ targets, target, model, onTarget, onModel, account
                 {list.error ? (
                   <>
                     <span role="alert">{list.error}</span>
+                    {list.reconfirm && <ConfirmAgain provider={target.provider} onDone={list.refresh} />}
                     <CustomModel ariaLabel="Custom model ID" placeholder="Custom model ID…" value={known ? "" : model} onChange={onModel}
                       className="h-7 w-full rounded-md border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                   </>

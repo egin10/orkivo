@@ -4,9 +4,9 @@ import { documentDir } from "@tauri-apps/api/path";
 import { ArrowUp, BookOpen, Check, FileText, FolderOpen, Globe, Paperclip, PencilLine, Plug, Plus, Search, Square, SquareTerminal, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog, Dialog, DialogContent, type ConfirmRequest } from "@/components/ui/dialog";
-import { ModelPicker } from "@/ModelSelect";
+import { ConfirmAgain, ModelPicker } from "@/ModelSelect";
 import { FilePreview, Markdown } from "@/Markdown";
-import { api, type AgentQuestion, errorMessage, PROVIDERS, type Account, type ChatMsg, type ChatStep, type CliChat, type CliChatSummary, type ProviderKind } from "@/ipc";
+import { api, type AgentQuestion, errorMessage, PROVIDERS, type Account, type ChatMsg, type ChatStep, type CliChat, type CliChatSummary, needsReconfirm, type ProviderKind } from "@/ipc";
 
 const OPEN_KEY = "orkivo.chats.open";
 const NEW = "new";
@@ -313,6 +313,7 @@ function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, o
   const [chat, setChat] = useState<CliChat | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [error, setError] = useState("");
+  const [reconfirm, setReconfirm] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   // Tools the user allowed for the rest of this chat while Orkivo is open.
   const allowed = useRef(new Set<string>());
@@ -322,6 +323,7 @@ function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, o
 
   const send = useCallback(async (base: CliChat, text: string, files: string[]) => {
     setError("");
+    setReconfirm(false);
     setChat({ ...base, messages: [...base.messages, { role: "user", text, steps: [], error: null, attachments: files.map(baseName) }] });
     setPending({ role: "assistant", text: "", steps: [], error: null, asks: [] });
     parent.current.onWorking?.(true);
@@ -352,6 +354,7 @@ function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, o
     } catch (failure) {
       failed = true;
       setError(errorMessage(failure));
+      setReconfirm(needsReconfirm(failure));
       void api.chatGet(id).then(setChat, () => {});
     } finally {
       setPending(null);
@@ -402,6 +405,7 @@ function ChatView({ id, visible, jump = 0, label, targets, takeFirst, onTitle, o
         </FilePreview.Provider>
       </div>
       {error && <p role="alert" className="shrink-0 py-1 text-center text-sm text-destructive">{error}</p>}
+      {reconfirm && <p className="shrink-0 text-center"><ConfirmAgain provider={chat.provider} onDone={() => { setError(""); setReconfirm(false); }} /></p>}
       <div className="w-full shrink-0 px-4 pt-2">
         <Composer visible={visible} busy={!!pending} onStop={() => void api.chatStop(id)} placeholder="Reply…"
           onSend={(text, files) => send(chat, text, files)}

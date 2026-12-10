@@ -233,6 +233,10 @@ export interface TextPreview {
 export const isIpcError = (e: unknown): e is IpcError =>
   typeof e === "object" && e !== null && "code" in e && "message" in e;
 
+/** The confirmed CLI is gone or was replaced (e.g. after an update): confirm it again. */
+export const needsReconfirm = (e: unknown) =>
+  isIpcError(e) && (e.code === "EXECUTABLE_CHANGED" || e.code === "EXECUTABLE_UNTRUSTED");
+
 export const errorMessage = (e: unknown) => (isIpcError(e) ? e.message : String(e));
 
 /** Provider failures in plain language, each with one next step. */
