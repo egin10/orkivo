@@ -102,6 +102,24 @@ export interface DbhubConnection {
   targets: DbhubTarget[];
 }
 /** A connection from an export file; the password reads PASSWORD. */
+export interface McpServer {
+  name: string;
+  transport: string;
+  address: string;
+  envKeys: string[];
+  headerKeys: string[];
+}
+
+export interface McpAccount {
+  target: DbhubTarget;
+  servers: McpServer[];
+  error: string | null;
+}
+
+export type McpSpec =
+  | { type: "stdio"; command: string; args: string[]; env: [string, string][] }
+  | { type: "http"; url: string; headers: [string, string][] };
+
 export interface DbhubShared {
   name: string;
   dsn: string;
@@ -332,6 +350,10 @@ export const api = {
   dbhubSetTargets: (name: string, targets: DbhubTarget[]) =>
     invoke<DbhubOutcome[]>("dbhub_set_targets", { name, targets }),
   dbhubRemove: (name: string) => invoke<DbhubOutcome[]>("dbhub_remove", { name }),
+  mcpInstalled: () => invoke<McpAccount[]>("mcp_installed"),
+  mcpPreview: (name: string, spec: McpSpec, targets: DbhubTarget[]) => invoke<string[]>("mcp_preview", { name, spec, targets }),
+  mcpInstall: (name: string, spec: McpSpec, targets: DbhubTarget[]) => invoke<DbhubOutcome[]>("mcp_install", { name, spec, targets }),
+  mcpRemove: (name: string, target: DbhubTarget) => invoke<void>("mcp_remove", { name, target }),
   /** `configDir` null creates a new empty folder in Orkivo's data folder. */
   addAccount: (provider: ProviderKind, name: string, configDir: string | null) =>
     invoke<Account>("add_account", { provider, name, configDir }),

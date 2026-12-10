@@ -8,6 +8,7 @@ pub mod cli_chat;
 pub mod dbhub;
 pub mod host;
 pub mod inventory;
+pub mod mcp_servers;
 pub mod provider;
 pub mod pty;
 pub mod secrets;

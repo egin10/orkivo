@@ -2,7 +2,7 @@ import finishedSound from "./agent-finished.wav";
 import askingSound from "./agent-asking.wav";
 import { Tabs } from "@base-ui/react/tabs";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { Bot, Code, Database, FolderKanban, LayoutDashboard, MessagesSquare, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
+import { Bot, Code, FolderKanban, LayoutDashboard, MessagesSquare, Monitor, Plus, Server, Folder, FolderOpen, Moon, Pencil, Settings as SettingsIcon, SquareTerminal, Sun, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +14,7 @@ import { StartWorkspaceSession, type SessionLaunch } from "@/SessionSetup";
 import { Workbench, type TabInfo } from "@/Workbench";
 import { Plugins, Skills } from "@/Extensions";
 import { Databases } from "@/Databases";
+import { Mcp } from "@/Mcp";
 import { Accounts } from "@/Accounts";
 import { SearchBox, type SearchItem } from "@/Search";
 import { ProviderIcon, Agents, AgentFinishedToast, ChatFinishedToast, ErrorToast, WorkingChats, type AgentCompletion, type ChatCompletion, type ErrorNote } from "@/Agents";
@@ -31,11 +32,10 @@ const SECTIONS = [
   "Workspaces",
   "Chats",
   "Spaces",
-  "Databases",
 ] as const;
-const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Databases: Database, Spaces: SquareTerminal, Chats: MessagesSquare } as const;
+const SECTION_ICONS = { Overview: LayoutDashboard, Workspaces: FolderKanban, Spaces: SquareTerminal, Chats: MessagesSquare } as const;
 type Section = (typeof SECTIONS)[number] | "Settings";
-const SETTINGS_TABS = ["General", "Accounts", "Plugins", "Skills"] as const;
+const SETTINGS_TABS = ["General", "Accounts", "MCP", "Databases", "Plugins", "Skills"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 /** "done" once onboarding was finished (ADR 0021). */
 const ONBOARDING_KEY = "orkivo.onboarding";
@@ -108,9 +108,6 @@ export default function App() {
   const dismissNotification = useCallback((id: string) => {
     setNotifications((current) => current.filter((notification) => notification.id !== id));
   }, []);
-  // DBHub connections, shown as a count beside Databases in the sidebar.
-  const [dbCount, setDbCount] = useState(0);
-  useEffect(() => { void api.dbhubList().then((list) => setDbCount(list.length), () => {}); }, []);
   const isSessions = section === "Spaces";
   const [terminalFocus, setTerminalFocus] = useState<{ key: string } | null>(null);
   const [tabs, setTabs] = useState<TabInfo[]>([]);
@@ -213,9 +210,6 @@ export default function App() {
                   {s === "Chats" && chatActivity.open > 0 && (
                     <span aria-label={`${chatActivity.open} open chats`} className="ml-auto rounded-sm bg-brand/20 px-1 font-mono text-[10px] text-brand">{chatActivity.open}</span>
                   )}
-                  {s === "Databases" && dbCount > 0 && (
-                    <span aria-label={`${dbCount} DBHub connections`} className="ml-auto rounded-sm bg-brand/20 px-1 font-mono text-[10px] text-brand">{dbCount}</span>
-                  )}
                 </Button>
                 {s === "Spaces" && (
                   <ul aria-label="Spaces" className="ml-3 flex flex-col gap-0.5 border-l border-sidebar-border pl-1">
@@ -287,7 +281,6 @@ export default function App() {
         {/* Always mounted so live sessions keep their output channel while other pages are shown. */}
         <Workbench kind="terminal" visible={section === "Spaces"} onLive={receiveLive} onTabs={setTabs} request={sessionRequest} focusKey={terminalFocus} onNavigate={navigate}
           space={space} hosts={hosts} />
-        {section === "Databases" && <Databases onChange={setDbCount} />}
         {/* Kept mounted so a reply keeps streaming while another page is shown. */}
         <div hidden={section !== "Chats"} className="min-h-0 flex-1 data-hidden:hidden"><Chats visible={section === "Chats"} startIn={chatStart} focus={chatFocus} onActivity={setChatActivity} onFinished={chatFinished} onAsking={chatAsking} /></div>
         {section === "Settings" && <Settings tab={settingsTab} onTab={setSettingsTab} />}
@@ -445,6 +438,8 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
         ))}
       </Tabs.List>
       <Tabs.Panel value="Accounts" className="flex min-h-0 flex-1 flex-col"><Accounts providerSetup={<Providers />} /></Tabs.Panel>
+      <Tabs.Panel value="MCP" className="flex min-h-0 flex-1 flex-col"><Mcp /></Tabs.Panel>
+      <Tabs.Panel value="Databases" className="flex min-h-0 flex-1 flex-col"><Databases /></Tabs.Panel>
       <Tabs.Panel value="Plugins" className="flex min-h-0 flex-1 flex-col"><Plugins /></Tabs.Panel>
       <Tabs.Panel value="Skills" className="flex min-h-0 flex-1 flex-col"><Skills /></Tabs.Panel>
       <Tabs.Panel value="General" className="flex min-h-0 flex-1 flex-col">
