@@ -4,6 +4,8 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-10
+
 ### Changed
 - Settings → Accounts: **Add and sign in** creates the account and opens the provider's sign-in page right away; each account also has **Sign in**. Choosing an existing login folder moved under **Advanced**.
 - A newer Orkivo release stays marked beside the version in the header (**Update vX**) after its notification is dismissed; clicking it shows the notification again.
