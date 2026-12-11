@@ -30,7 +30,14 @@ Read the scripts before running them: [install.sh](https://github.com/egin10/ork
 | macOS | `~/Applications/Orkivo.app` | Not signed by Apple yet: open it once with right-click → **Open**. The script prints the optional `xattr` command but never runs it for you |
 | Windows | Per-user install from the `.exe` installer, listed in the Start menu | Not code-signed yet: SmartScreen may ask you to choose **More info → Run anyway** |
 
-To remove Orkivo (your data is kept):
+The easiest way to remove Orkivo is **Settings → General → Uninstall Orkivo…**:
+- **Copies from the install scripts:** Orkivo deletes its own files (the AppImage with its menu entry and icon, or `Orkivo.app`).
+- **Windows installer:** Orkivo runs the Windows uninstaller.
+- **System packages:** for `.deb` or MSI installs, Orkivo shows the command or the Windows Settings steps instead.
+
+Tick **Also delete Orkivo's data** to remove workspaces, chats, database connections and settings as well. Provider logins and your own folders are never removed.
+
+Or remove it with the scripts (your data is kept):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egin10/orkivo/main/install.sh | sh -s -- --uninstall

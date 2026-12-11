@@ -102,6 +102,12 @@ export interface DbhubConnection {
   targets: DbhubTarget[];
 }
 /** A connection from an export file; the password reads PASSWORD. */
+/** How this copy of Orkivo is removed: its files, the Windows uninstaller, or instructions. */
+export interface UninstallInfo {
+  method: "remove" | "uninstaller" | "manual";
+  detail: string;
+}
+
 export interface McpServer {
   name: string;
   transport: string;
@@ -331,6 +337,8 @@ export const api = {
   accountUsageSnapshots: () => invoke<UsageSnapshot[]>("account_usage_snapshots"),
   checkAppUpdate: () => invoke<AppRelease | null>("check_app_update"),
   openAppReleases: () => invoke<void>("open_app_releases"),
+  uninstallInfo: () => invoke<UninstallInfo>("uninstall_info"),
+  uninstallApp: (deleteData: boolean) => invoke<void>("uninstall_app", { deleteData }),
   installAppUpdate: (version: string) => invoke<void>("install_app_update", { version }),
   listWorkspaces: () => invoke<Workspace[]>("list_workspaces"),
   createWorkspace: (name: string, rootPath: string | null) =>

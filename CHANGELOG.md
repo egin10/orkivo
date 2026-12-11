@@ -4,6 +4,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Added
+- Settings → General → **Uninstall Orkivo…**: removes Orkivo the way it was installed and quits. Copies from the install scripts are deleted, the Windows installer's uninstaller is run, and `.deb` or MSI installs get instructions. Orkivo's own data is deleted only if you tick **Also delete Orkivo's data**; provider accounts are never touched.
+
 ### Fixed
 - Windows: Chats failed with "cannot run claude: batch file arguments are invalid" when Claude Code was installed with npm (`claude.cmd`); the chart instructions passed to it are now a single line.
 - Linux: Claude Code or Codex in a folder that is group-writable only by your own private group (the usual result of umask 002) was refused as "writable by others"; it is now accepted. Groups with other members are still refused.
