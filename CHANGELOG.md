@@ -4,6 +4,8 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
 ### Added
 - Settings → General → **Uninstall Orkivo…**: removes Orkivo the way it was installed and quits. Copies from the install scripts are deleted, the Windows installer's uninstaller is run, and `.deb` or MSI installs get instructions. Orkivo's own data is deleted only if you tick **Also delete Orkivo's data**; provider accounts are never touched.
 
