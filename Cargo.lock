@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "orkivo-core"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "flate2",
  "futures-util",
@@ -3089,7 +3089,7 @@ dependencies = [
 
 [[package]]
 name = "orkivo-desktop"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "orkivo-core",
  "reqwest",
