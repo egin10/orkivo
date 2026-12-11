@@ -4,6 +4,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- Linux AppImage: notification sounds also play on systems that use ALSA without PulseAudio or PipeWire; the AppImage now bundles GStreamer's ALSA plugin.
+
 ## [0.3.2] - 2026-12-11
 
 ### Fixed
