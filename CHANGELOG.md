@@ -4,6 +4,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- Linux AppImage: Orkivo froze and its window went blank when a chat or agent finished, because the notification sound crashed the web view (the AppImage carried no GStreamer). The AppImage now bundles GStreamer's audio plugins.
+
 ## [0.3.1] - 2026-12-11
 
 ### Added
