@@ -398,6 +398,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  // A timed-out test never reaches its own `finally`; real timers here keep later tests unaffected.
+  vi.useRealTimers();
   cleanup();
   clearMocks();
   localStorage.clear();
@@ -871,7 +873,8 @@ test("checks for updates every 6 hours and does not repeat a dismissed version",
   } finally {
     vi.useRealTimers();
   }
-});
+// Three 6-hour jumps re-render the whole app; slow CI runners (macOS) need more than 5 s.
+}, 20_000);
 
 test("opens Orkivo Releases when the package cannot update in place", async () => {
   appRelease = { version: "0.1.0", canInstall: false };
@@ -1511,8 +1514,13 @@ test("onboarding errors show as a toast above the setup screen", async () => {
   await user.click(await within(dialog).findByRole("checkbox", { name: /Claude Code/ }));
   const toast = await screen.findByRole("region", { name: "Error" });
   expect(within(toast).getByText("Couldn't use Claude Code")).toBeInTheDocument();
-  expect(within(toast).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
-  await user.click(within(toast).getByRole("button", { name: "Dismiss error" }));
+  // Clicking again does not stack a second copy of the same error.
+  await user.click(within(dialog).getByRole("checkbox", { name: /Claude Code/ }));
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "confirm_executable")).toHaveLength(2));
+  expect(screen.getAllByText("Couldn't use Claude Code")).toHaveLength(1);
+  const again = screen.getByRole("region", { name: "Error" });
+  expect(within(again).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
+  await user.click(within(again).getByRole("button", { name: "Dismiss error" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Error" })).toBeNull());
 });
 

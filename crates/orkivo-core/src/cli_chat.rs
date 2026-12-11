@@ -393,7 +393,8 @@ pub fn create(
 }
 
 /// Tells Claude that Orkivo draws charts (Markdown.tsx renders ```chart blocks with Chart.js).
-pub const CHART_HINT: &str = "Orkivo renders charts. Whenever you show numbers as a chart or graph, do not draw it with ASCII or Unicode blocks; write a fenced code block whose language is `chart` and whose body is a plain JSON Chart.js config, for example:\n```chart\n{\"type\": \"bar\", \"data\": {\"labels\": [\"A\", \"B\"], \"datasets\": [{\"label\": \"Count\", \"data\": [3, 5]}]}}\n```\nTypes: bar, line, pie, doughnut, polarArea, radar, scatter, bubble. JSON only (no functions or comments); colours and options are optional; at most 5000 data points.";
+/// One line: Windows refuses line breaks in arguments to a `.cmd` CLI ("batch file arguments are invalid").
+pub const CHART_HINT: &str = "Orkivo renders charts. Whenever you show numbers as a chart or graph, do not draw it with ASCII or Unicode blocks; write a fenced code block whose language is `chart` (the opening fence ```chart on its own line) and whose body is a plain JSON Chart.js config such as {\"type\": \"bar\", \"data\": {\"labels\": [\"A\", \"B\"], \"datasets\": [{\"label\": \"Count\", \"data\": [3, 5]}]}}, then a closing ``` line. Types: bar, line, pie, doughnut, polarArea, radar, scatter, bubble. JSON only (no functions or comments); colours and options are optional; at most 5000 data points.";
 
 /// CLI arguments for one message; the prompt itself goes to stdin. `extra_dir` is another folder
 /// the AI may read (the chat's attachments when it works in a folder the user chose).
@@ -1063,6 +1064,8 @@ mod tests {
             asks.windows(2)
                 .any(|w| w == ["--append-system-prompt", CHART_HINT])
         );
+        // A `.cmd` CLI on Windows rejects arguments with line breaks.
+        assert!(asks.iter().all(|a| !a.contains(['\n', '\r'])));
         assert!(next.ends_with(&["resume".into(), "t1".into(), "-".into()]));
         assert!(check_model("--dangerous").is_err());
         assert!(check_model("claude-opus-5-5[1m]").is_ok());

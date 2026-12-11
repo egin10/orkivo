@@ -204,6 +204,21 @@ fn read_version(exe: &Path) -> Option<String> {
     (!line.is_empty()).then(|| line.chars().take(MAX_VERSION_LEN).collect())
 }
 
+/// True when `/etc/group` lists group `gid` with no members other than `user`. A group missing
+/// from the file (e.g. from LDAP) is not trusted.
+#[cfg(unix)]
+fn private_group(etc_group: &str, gid: u32, user: Option<&str>) -> bool {
+    etc_group.lines().any(|line| {
+        let f: Vec<&str> = line.split(':').collect();
+        f.len() == 4
+            && f[2].parse() == Ok(gid)
+            && f[3]
+                .split(',')
+                .filter(|m| !m.is_empty())
+                .all(|m| Some(m) == user)
+    })
+}
+
 /// A resolved, policy-checked executable and its metadata fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedExecutable {
@@ -237,9 +252,17 @@ pub fn verify_executable(path: &Path) -> Result<TrustedExecutable> {
         let ok_owner = |m: &std::fs::Metadata| m.uid() == uid || m.uid() == 0;
         // macOS `admin` (gid 80) members can sudo, so group-writable by admin is root-equivalent;
         // Homebrew on Apple Silicon creates its prefix directories this way.
+        // With umask 002 (user private groups) home folders are group-writable by the user's own
+        // primary group; that is only "others" when the group has other members.
+        let gid = rustix::process::getgid().as_raw();
+        let groups = std::fs::read_to_string("/etc/group").unwrap_or_default();
+        let user = std::env::var("USER").ok();
+        let own_group = |g: u32| g == gid && private_group(&groups, g, user.as_deref());
         let writable_by_others = |m: &std::fs::Metadata| {
             m.mode() & 0o002 != 0
-                || (m.mode() & 0o020 != 0 && !(cfg!(target_os = "macos") && m.gid() == 80))
+                || (m.mode() & 0o020 != 0
+                    && !(cfg!(target_os = "macos") && m.gid() == 80)
+                    && !own_group(m.gid()))
         };
         if !ok_owner(&meta) || writable_by_others(&meta) {
             return Err(untrusted(
@@ -297,6 +320,17 @@ pub fn recheck_executable(path: &Path, confirmed_fingerprint: &str) -> Result<Tr
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn only_a_group_without_other_members_counts_as_private() {
+        let groups = "root:x:0:\nme:x:1000:\nshared:x:1001:me,eve\nself:x:1002:me\n";
+        assert!(private_group(groups, 1000, Some("me")));
+        assert!(private_group(groups, 1002, Some("me")));
+        assert!(!private_group(groups, 1001, Some("me")));
+        assert!(!private_group(groups, 1003, Some("me")));
+        assert!(!private_group(groups, 1002, None));
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -396,10 +430,23 @@ mod tests {
             std::fs::Permissions::from_mode(0o775),
         )
         .unwrap();
-        for name in ["ww", "plain", "open/inner", "gw/inner", "missing"] {
+        for name in ["ww", "plain", "open/inner", "missing"] {
             let err = verify_executable(&tmp.path().join(name)).unwrap_err();
             assert_eq!(err.code(), "EXECUTABLE_UNTRUSTED", "{name}: {err}");
         }
+        // Allowed only when that group is the user's own private group (umask 002 setups).
+        use std::os::unix::fs::MetadataExt;
+        let g = std::fs::metadata(tmp.path().join("gw")).unwrap().gid();
+        let private = g == rustix::process::getgid().as_raw()
+            && private_group(
+                &std::fs::read_to_string("/etc/group").unwrap_or_default(),
+                g,
+                std::env::var("USER").ok().as_deref(),
+            );
+        assert_eq!(
+            verify_executable(&tmp.path().join("gw/inner")).is_ok(),
+            private
+        );
     }
 
     #[test]
