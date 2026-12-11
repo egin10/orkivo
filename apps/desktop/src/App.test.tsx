@@ -398,6 +398,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  // A timed-out test never reaches its own `finally`; real timers here keep later tests unaffected.
+  vi.useRealTimers();
   cleanup();
   clearMocks();
   localStorage.clear();
@@ -871,7 +873,8 @@ test("checks for updates every 6 hours and does not repeat a dismissed version",
   } finally {
     vi.useRealTimers();
   }
-});
+// Three 6-hour jumps re-render the whole app; slow CI runners (macOS) need more than 5 s.
+}, 20_000);
 
 test("opens Orkivo Releases when the package cannot update in place", async () => {
   appRelease = { version: "0.1.0", canInstall: false };
