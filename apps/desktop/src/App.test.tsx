@@ -139,6 +139,11 @@ beforeEach(() => {
       case "install_app_update":
       case "open_app_releases":
         return null;
+      case "uninstall_info":
+        return { method: "remove", detail: "/home/u/.local/bin/orkivo" };
+      case "uninstall_app":
+      case "delete_all_data":
+        return null;
       case "list_providers":
         return [
           { kind: "claudeCode", detection: { status: "found", path: "/bin/claude", version: "1.0.0" }, capabilities: caps },
@@ -1502,6 +1507,27 @@ test("someone already using Orkivo without an AI tool is not sent through onboar
   render(<App />);
   await waitFor(() => expect(calls.some((c) => c.cmd === "list_workspaces")).toBe(true));
   expect(screen.queryByRole("dialog", { name: "Set up Orkivo" })).toBeNull();
+});
+
+test("Settings uninstalls Orkivo, deleting its data only when ticked", async () => {
+  const user = userEvent.setup();
+  render(<App />);
+  await user.click(screen.getByRole("button", { name: "Settings" }));
+  await user.click(await screen.findByRole("button", { name: "Uninstall Orkivo…" }));
+  const dialog = await screen.findByRole("alertdialog", { name: "Uninstall Orkivo?" });
+  expect(dialog).toHaveTextContent("/home/u/.local/bin/orkivo");
+  await user.click(within(dialog).getByRole("button", { name: "Uninstall" }));
+  await waitFor(() => expect(calls.find((c) => c.cmd === "uninstall_app")?.args).toEqual({ deleteData: false }));
+  expect(calls.some((c) => c.cmd === "delete_all_data")).toBe(false);
+  // The real app quits here; the mock keeps running, so close the dialog and try again with data.
+  await user.keyboard("{Escape}");
+  await user.click(await screen.findByRole("button", { name: "Uninstall Orkivo…" }));
+  const again = await screen.findByRole("alertdialog", { name: "Uninstall Orkivo?" });
+  await user.click(within(again).getByRole("checkbox", { name: /Also delete Orkivo's data/ }));
+  await user.click(within(again).getByRole("button", { name: "Uninstall and delete data" }));
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "uninstall_app").at(-1)?.args).toEqual({ deleteData: true }));
+  const order = calls.map((c) => c.cmd).filter((c) => c === "delete_all_data" || c === "uninstall_app");
+  expect(order.slice(-2)).toEqual(["delete_all_data", "uninstall_app"]);
 });
 
 test("onboarding errors show as a toast above the setup screen", async () => {

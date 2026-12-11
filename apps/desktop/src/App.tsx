@@ -23,6 +23,7 @@ import { Chats, type ChatActivity } from "@/Chats";
 import { Office } from "@/Office";
 import { Onboarding, type OnboardingResult } from "@/Onboarding";
 import { PrivacyCard } from "@/Privacy";
+import { UninstallCard } from "@/Uninstall";
 import { HostCard } from "@/Host";
 import { RemoteCard } from "@/Remote";
 import type { LiveSession, SessionRequest } from "@/Terminal";
@@ -448,6 +449,7 @@ function Settings({ tab, onTab }: { tab: SettingsTab; onTab: (tab: SettingsTab) 
           <li><PrivacyCard /></li>
           <li><HostCard /></li>
           <li><RemoteCard /></li>
+          <li><UninstallCard /></li>
         </ul>
       </Tabs.Panel>
     </Tabs.Root>
