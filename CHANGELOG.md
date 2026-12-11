@@ -4,6 +4,9 @@ All notable changes to Orkivo are listed here. The format follows [Keep a Change
 
 ## [Unreleased]
 
+### Fixed
+- Windows: Chats failed with "cannot run claude: batch file arguments are invalid" when Claude Code was installed with npm (`claude.cmd`); the chart instructions passed to it are now a single line.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added
