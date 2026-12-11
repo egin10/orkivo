@@ -151,7 +151,8 @@ export default function App() {
   const dismissChatNote = useCallback((id: string) => setChatNotes((n) => n.filter((x) => x.id !== id)), []);
   const [errors, setErrors] = useState<ErrorNote[]>([]);
   const showError = useCallback((title: string, message: string) => {
-    setErrors((all) => [...all, { id: `${Date.now()}:${all.length}`, title, message }].slice(-3));
+    // The same problem again (e.g. clicking the same tool twice) moves its toast to the end instead of stacking copies.
+    setErrors((all) => [...all.filter((x) => x.title !== title || x.message !== message), { id: `${Date.now()}:${all.length}`, title, message }].slice(-3));
   }, []);
   const dismissError = useCallback((id: string) => setErrors((all) => all.filter((x) => x.id !== id)), []);
   const [chatStart, setChatStart] = useState<{ folder: string; n: number } | null>(null);

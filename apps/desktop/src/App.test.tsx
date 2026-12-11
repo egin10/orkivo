@@ -1514,8 +1514,13 @@ test("onboarding errors show as a toast above the setup screen", async () => {
   await user.click(await within(dialog).findByRole("checkbox", { name: /Claude Code/ }));
   const toast = await screen.findByRole("region", { name: "Error" });
   expect(within(toast).getByText("Couldn't use Claude Code")).toBeInTheDocument();
-  expect(within(toast).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
-  await user.click(within(toast).getByRole("button", { name: "Dismiss error" }));
+  // Clicking again does not stack a second copy of the same error.
+  await user.click(within(dialog).getByRole("checkbox", { name: /Claude Code/ }));
+  await waitFor(() => expect(calls.filter((c) => c.cmd === "confirm_executable")).toHaveLength(2));
+  expect(screen.getAllByText("Couldn't use Claude Code")).toHaveLength(1);
+  const again = screen.getByRole("region", { name: "Error" });
+  expect(within(again).getByText("/bin/claude: file is writable by others")).toBeInTheDocument();
+  await user.click(within(again).getByRole("button", { name: "Dismiss error" }));
   await waitFor(() => expect(screen.queryByRole("region", { name: "Error" })).toBeNull());
 });
 
